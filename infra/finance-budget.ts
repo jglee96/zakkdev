@@ -13,7 +13,8 @@ const table = new Table(stack, "BudgetTracking", {
 });
 const roleName = app.node.tryGetContext("runtimeRoleName");
 if (typeof roleName === "string" && roleName) {
-  const policy = new Policy(stack, "RuntimePolicy", {
+  const policy = new Policy(stack, "FinanceBudgetRuntimePolicy", {
+    policyName: "FinanceBudgetRuntimePolicy",
     statements: [
       new PolicyStatement({
         actions: ["dynamodb:GetItem", "dynamodb:UpdateItem", "dynamodb:PutItem"],

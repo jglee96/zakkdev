@@ -45,6 +45,50 @@ test("finance-worker CDK synthesizes single FinanceData table and Nodejs worker"
     assert.ok(outputs.FinanceDataTableName);
     assert.ok(outputs.SchedulerRoleArn);
     assert.ok(outputs.VercelSchedulerTargetQueueArn);
+
+    const queues = resources.filter((r) => r.Type === "AWS::SQS::Queue");
+    assert.equal(queues.length, 3);
+    for (const queue of queues) {
+      assert.equal(
+        queue.Properties.QueueName,
+        undefined,
+        "SQS queues use CloudFormation-generated names (avoid global name collisions on failed deploy)",
+      );
+    }
+
+    const workerFn = lambdas.find((fn) => fn.Properties.FunctionName === "finance-agent-worker");
+    assert.ok(workerFn);
+    assert.equal(
+      workerFn.Properties.ReservedConcurrentExecutions,
+      undefined,
+      "reserved concurrency is unset unless workerReservedConcurrency context is set",
+    );
+  } finally {
+    rmSync(output, { recursive: true, force: true });
+  }
+});
+
+test("finance-worker honors workerReservedConcurrency context", () => {
+  const output = mkdtempSync(join(tmpdir(), "finance-worker-cdk-rc-"));
+  try {
+    const command = spawnSync("node_modules/.bin/tsx", ["infra/finance-worker.ts"], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        CDK_OUTDIR: output,
+        AWS_REGION: "ap-northeast-2",
+        CDK_CONTEXT_JSON: JSON.stringify({
+          vercelRuntimeRoleName: "test-vercel-role",
+          workerReservedConcurrency: 3,
+        }),
+      },
+    });
+    assert.equal(command.status, 0, command.stderr || command.stdout);
+    const template = JSON.parse(readFileSync(join(output, "FinanceWorker.template.json"), "utf8"));
+    const resources2 = Object.values(template.Resources) as { Type: string; Properties: Record<string, unknown> }[];
+    const lambdas = resources2.filter((r) => r.Type === "AWS::Lambda::Function");
+    const workerFn = lambdas.find((fn) => fn.Properties.FunctionName === "finance-agent-worker");
+    assert.equal(workerFn?.Properties.ReservedConcurrentExecutions, 3);
   } finally {
     rmSync(output, { recursive: true, force: true });
   }

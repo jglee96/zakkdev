@@ -46,6 +46,8 @@ pnpm infra:finance-github-oidc deploy -c githubRepository=jglee96/zakkdev
 | `FINANCE_VERCEL_PROJECT_NAME` | Vercel project name (e.g. `zakkdev`) |
 | `FINANCE_BUDGET_TABLE_ARN` | optional, for worker deploy context |
 | `FINANCE_DATA_TABLE_NAME` | optional fixed DynamoDB table name |
+| `FINANCE_VERCEL_ENVIRONMENTS` | optional; e.g. `production,preview` for Vercel OIDC |
+| `FINANCE_WORKER_RESERVED_CONCURRENCY` | optional; omit on new accounts (see §2b) |
 
 3. Enable GitHub **environment** `production` with required reviewers (workflow deploy job uses it).
 
@@ -59,10 +61,13 @@ After the first manual bootstrap, pushes to `main` that touch `infra/**` run `.g
 pnpm infra:finance-vercel-oidc deploy \
   -c vercelTeamSlug=YOUR_TEAM_SLUG \
   -c vercelProjectName=zakkdev \
-  -c vercelRuntimeRoleName=finance-vercel-runtime
+  -c vercelRuntimeRoleName=finance-vercel-runtime \
+  -c vercelEnvironments=production,preview
 ```
 
-2. In Vercel project env (Production), set:
+`vercelEnvironments` controls which Vercel OIDC `sub` claims may assume the runtime role (comma-separated). Default is `production` only. Include `preview` if Preview deployments should call DynamoDB / Scheduler (set `AWS_ROLE_ARN` on Preview env too).
+
+2. In Vercel project env (Production; and Preview if listed above), set:
 
 | Variable | Value |
 |----------|--------|
@@ -85,7 +90,8 @@ pnpm infra:finance-github-oidc deploy -c githubRepository=jglee96/zakkdev
 pnpm infra:finance-vercel-oidc deploy \
   -c vercelTeamSlug=YOUR_TEAM_SLUG \
   -c vercelProjectName=zakkdev \
-  -c vercelRuntimeRoleName=finance-vercel-runtime
+  -c vercelRuntimeRoleName=finance-vercel-runtime \
+  -c vercelEnvironments=production,preview
 
 # Login rate limits
 pnpm infra:finance-auth synth
@@ -99,9 +105,31 @@ pnpm infra:finance-worker deploy \
   -c vercelRuntimeRoleName=finance-vercel-runtime \
   -c budgetTableArn=arn:aws:dynamodb:REGION:ACCOUNT:table/FinanceBudget-... \
   -c financeDataTableName=zakkdev-finance-data   # optional fixed name
+# Optional after account concurrency quota grows (see §2b):
+#   -c workerReservedConcurrency=5
 ```
 
 Capture **outputs** from `finance-worker` deploy (see section 4).
+
+## 2b. Fresh AWS accounts and deploy pitfalls
+
+### Lambda concurrent execution (default **10** in new accounts)
+
+AWS requires **at least 10 unreserved** concurrent executions per region. The worker stack **does not** set reserved concurrency unless you pass `-c workerReservedConcurrency=N`. Do **not** set reserved concurrency until your account limit is well above `N + 10` (e.g. quota 100+ before using `workerReservedConcurrency=5`).
+
+### IAM runtime policies on one Vercel role
+
+`finance-auth`, `finance-budget`, and `finance-worker` each attach **separate** inline policies to the same `finance-vercel-runtime` role (`FinanceAuthRuntimePolicy`, `FinanceBudgetRuntimePolicy`, `FinanceWorkerVercelSchedulerPolicy`, `FinanceWorkerVercelDataPolicy`). Names are unique so stacks can deploy independently.
+
+### SQS queue names
+
+Worker, worker DLQ, and scheduler delivery DLQ use **CloudFormation-generated physical names** (no fixed `queueName`). The app and Vercel only need ARNs/URLs from stack **outputs** (`FINANCE_SCHEDULER_TARGET_*`, etc.), not predictable queue names. Queues still use `RemovalPolicy.RETAIN` for data safety.
+
+If an **older** deploy left orphaned queues with fixed names (`finance-worker-queue`, `finance-worker-dlq`, `finance-scheduler-delivery-dlq`), delete them in the SQS console before re-deploying, or leave them and rely on new generated names from a clean stack.
+
+### Failed stack rollback
+
+After a failed `FinanceWorker` create, RETAIN may leave orphan resources. Delete the failed stack in CloudFormation, remove any orphaned SQS queues (or retained queues from a previous attempt), then deploy again.
 
 ## 3. Secrets (AWS Secrets Manager)
 

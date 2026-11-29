@@ -13,7 +13,8 @@ const table = new Table(stack, "LoginAttempts", {
 });
 const roleName = app.node.tryGetContext("runtimeRoleName");
 if (typeof roleName === "string" && roleName) {
-  const policy = new Policy(stack, "RuntimePolicy", {
+  const policy = new Policy(stack, "FinanceAuthRuntimePolicy", {
+    policyName: "FinanceAuthRuntimePolicy",
     statements: [new PolicyStatement({ actions: ["dynamodb:UpdateItem"], resources: [table.tableArn] })],
   });
   policy.attachToRole(Role.fromRoleName(stack, "VercelRole", roleName));
