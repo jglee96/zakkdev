@@ -19,7 +19,7 @@ unset finance_password
 |---|---|
 | `FINANCE_PASSWORD_HASH` | Argon2id PHC 해시. 생성기는 m=19456 KiB, t=2, p=1 사용 |
 | `FINANCE_SESSION_SECRET` | 생성기가 만든 최소 32바이트 base64url 난수 |
-| `FINANCE_APP_ORIGIN` | 정확한 앱 Origin. 경로/마지막 슬래시 없음. 배포는 HTTPS |
+| `FINANCE_APP_ORIGIN` | 프로덕션(및 로컬) 필수. HTTPS Origin, 경로/마지막 슬래시 없음. **Vercel Preview**에서는 선택(미설정 시 `VERCEL_URL` / `VERCEL_BRANCH_URL`로 허용 Origin 자동 구성). 프로덕션은 Preview URL을 자동 허용하지 않음. |
 | `FINANCE_AUTH_TABLE` | 아래 CDK가 생성한 DynamoDB 테이블 이름 |
 | `AWS_REGION` | 테이블의 리전. 기본 인프라 리전은 ap-northeast-2 |
 | `FINANCE_DYNAMODB_ENDPOINT` | localhost 개발에만 사용. 배포에서는 반드시 제거 |

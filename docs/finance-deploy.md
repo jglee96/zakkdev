@@ -248,7 +248,7 @@ Create secrets **before** or **after** CDK deploy: CDK references secrets by nam
 |----------|--------|
 | `FINANCE_PASSWORD_HASH` | Argon2 PHC hash (`pnpm finance:credentials`) |
 | `FINANCE_SESSION_SECRET` | Random 32+ bytes base64url |
-| `FINANCE_APP_ORIGIN` | Exact site origin (e.g. `https://zakklee.dev`) |
+| `FINANCE_APP_ORIGIN` | **Production:** exact HTTPS origin (e.g. `https://zakklee.dev`). **Vercel Preview:** optional — if unset, `https://${VERCEL_URL}` and `https://${VERCEL_BRANCH_URL}` are allowed when present. |
 | `FINANCE_AUTH_TABLE` | `FinanceAuth` stack output `AuthTableName` |
 | `AWS_REGION` | Same as tables |
 | `AWS_ROLE_ARN` | Vercel OIDC runtime role ARN (recommended on Vercel) |

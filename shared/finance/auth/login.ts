@@ -1,6 +1,6 @@
 import "server-only";
 import { verify } from "@node-rs/argon2";
-import { getAuthConfig, type AuthConfig } from "./config";
+import { AuthConfigurationError, getAuthConfig, type AuthConfig } from "./config";
 import { hasTrustedOrigin, jsonResponse, readPassword } from "./http";
 import { consumeLoginAttempt, createRateLimitClient, getClientIdentity } from "./rate-limit";
 import { createSession, sessionCookie } from "./session";
@@ -33,8 +33,14 @@ export async function handleLogin(request: Request, dependencies = defaultDepend
     if (!await verify(config.passwordHash, password)) return jsonResponse({ error: "비밀번호가 올바르지 않습니다." }, 401);
     const token = await createSession(config);
     return jsonResponse({ ok: true }, 200, { "Set-Cookie": sessionCookie(config, token) });
-  } catch {
-    // Deliberately exclude error objects, request bodies and credentials from logs/responses.
+  } catch (error) {
+    if (error instanceof AuthConfigurationError) {
+      console.error("[finance/auth/login] AuthConfigurationError", error.field);
+    } else if (error instanceof Error) {
+      console.error("[finance/auth/login]", error.name);
+    } else {
+      console.error("[finance/auth/login] unexpected failure");
+    }
     return jsonResponse({ error: "금융 서비스를 이용할 수 없습니다." }, 503);
   }
 }
