@@ -132,19 +132,27 @@ jobs:
           PROJECT_NAME: ${{ vars.FINANCE_VERCEL_PROJECT_NAME }}
           BUDGET_TABLE_ARN: ${{ vars.FINANCE_BUDGET_TABLE_ARN }}
           DATA_TABLE_NAME: ${{ vars.FINANCE_DATA_TABLE_NAME }}
+          VERCEL_ENVIRONMENTS: ${{ vars.FINANCE_VERCEL_ENVIRONMENTS }}
+          WORKER_RESERVED_CONCURRENCY: ${{ vars.FINANCE_WORKER_RESERVED_CONCURRENCY }}
         run: |
           set -euo pipefail
           : "${RUNTIME_ROLE:?Set FINANCE_VERCEL_RUNTIME_ROLE_NAME repo variable}"
           : "${TEAM_SLUG:?Set FINANCE_VERCEL_TEAM_SLUG repo variable}"
           : "${PROJECT_NAME:?Set FINANCE_VERCEL_PROJECT_NAME repo variable}"
 
+          VERCEL_OIDC_ARGS=(
+            -c vercelTeamSlug="$TEAM_SLUG"
+            -c vercelProjectName="$PROJECT_NAME"
+            -c vercelRuntimeRoleName="$RUNTIME_ROLE"
+          )
+          if [ -n "${VERCEL_ENVIRONMENTS:-}" ]; then
+            VERCEL_OIDC_ARGS+=( -c "vercelEnvironments=$VERCEL_ENVIRONMENTS" )
+          fi
+
           pnpm infra:finance-github-oidc deploy --require-approval never \
             -c githubRepository=jglee96/zakkdev
 
-          pnpm infra:finance-vercel-oidc deploy --require-approval never \
-            -c vercelTeamSlug="$TEAM_SLUG" \
-            -c vercelProjectName="$PROJECT_NAME" \
-            -c vercelRuntimeRoleName="$RUNTIME_ROLE"
+          pnpm infra:finance-vercel-oidc deploy --require-approval never "${VERCEL_OIDC_ARGS[@]}"
 
           pnpm infra:finance-auth deploy --require-approval never \
             -c runtimeRoleName="$RUNTIME_ROLE"
@@ -160,5 +168,8 @@ jobs:
           fi
           if [ -n "${DATA_TABLE_NAME:-}" ]; then
             WORKER_ARGS+=( -c financeDataTableName="$DATA_TABLE_NAME" )
+          fi
+          if [ -n "${WORKER_RESERVED_CONCURRENCY:-}" ]; then
+            WORKER_ARGS+=( -c "workerReservedConcurrency=$WORKER_RESERVED_CONCURRENCY" )
           fi
           pnpm infra:finance-worker deploy --require-approval never "${WORKER_ARGS[@]}"

@@ -17,6 +17,7 @@ test("CDK synthesizes retained on-demand TTL storage and table-scoped runtime pe
     assert.equal(table.Properties.BillingMode, "PAY_PER_REQUEST");
     assert.deepEqual(table.Properties.TimeToLiveSpecification, { AttributeName: "expiresAt", Enabled: true });
     const policy = resources.find((r) => r.Type === "AWS::IAM::Policy")!;
+    assert.equal(policy.Properties.PolicyName, "FinanceAuthRuntimePolicy");
     assert.deepEqual(policy.Properties.Roles, ["test-vercel-role"]);
     const document = policy.Properties.PolicyDocument as { Statement: { Action: string; Resource: unknown }[] };
     assert.equal(document.Statement[0].Action, "dynamodb:UpdateItem");
@@ -36,6 +37,7 @@ test("budget CDK synthesizes retained on-demand TTL storage with budget-scoped p
     assert.equal(table.Properties.BillingMode, "PAY_PER_REQUEST");
     assert.deepEqual(table.Properties.TimeToLiveSpecification, { AttributeName: "expiresAt", Enabled: true });
     const policy = resources.find((r) => r.Type === "AWS::IAM::Policy")!;
+    assert.equal(policy.Properties.PolicyName, "FinanceBudgetRuntimePolicy");
     assert.deepEqual(policy.Properties.Roles, ["test-vercel-role"]);
     const document = policy.Properties.PolicyDocument as { Statement: { Action: string[]; Resource: unknown }[] };
     assert.ok(document.Statement[0].Action.includes("dynamodb:GetItem"));

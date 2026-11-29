@@ -52,5 +52,6 @@ new CfnOutput(stack, "VercelRuntimeRoleArn", { value: vercelRuntimeRole.roleArn 
 new CfnOutput(stack, "VercelRuntimeRoleName", { value: vercelRuntimeRole.roleName });
 new CfnOutput(stack, "VercelOidcAudience", { value: audience });
 new CfnOutput(stack, "VercelOidcIssuerUrl", { value: providerUrl });
+new CfnOutput(stack, "VercelOidcTrustedEnvironments", { value: environments.join(",") });
 
 app.synth();

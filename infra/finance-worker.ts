@@ -15,19 +15,16 @@ const stack = new Stack(app, "FinanceWorker", {
 });
 
 const workerDlq = new Queue(stack, "WorkerDLQ", {
-  queueName: "finance-worker-dlq",
   retentionPeriod: Duration.days(14),
   removalPolicy: RemovalPolicy.RETAIN,
 });
 
 const schedulerDeliveryDlq = new Queue(stack, "SchedulerDeliveryDLQ", {
-  queueName: "finance-scheduler-delivery-dlq",
   retentionPeriod: Duration.days(14),
   removalPolicy: RemovalPolicy.RETAIN,
 });
 
 const workerQueue = new Queue(stack, "WorkerQueue", {
-  queueName: "finance-worker-queue",
   visibilityTimeout: Duration.seconds(1080),
   retentionPeriod: Duration.days(14),
   deadLetterQueue: {
@@ -140,6 +137,7 @@ openDartSecret.grantRead(workerRole);
 const budgetTableArn = app.node.tryGetContext("budgetTableArn");
 if (typeof budgetTableArn === "string" && budgetTableArn) {
   new Policy(stack, "WorkerBudgetPolicy", {
+    policyName: "FinanceWorkerBudgetPolicy",
     statements: [
       new PolicyStatement({
         sid: "BudgetAccess",
@@ -154,6 +152,7 @@ const vercelRuntimeRoleName = app.node.tryGetContext("vercelRuntimeRoleName");
 if (typeof vercelRuntimeRoleName === "string" && vercelRuntimeRoleName) {
   const vercelRole = Role.fromRoleName(stack, "VercelRuntimeRole", vercelRuntimeRoleName);
   const schedulerApiPolicy = new Policy(stack, "VercelSchedulerPolicy", {
+    policyName: "FinanceWorkerVercelSchedulerPolicy",
     statements: [
       new PolicyStatement({
         actions: [
@@ -176,6 +175,7 @@ if (typeof vercelRuntimeRoleName === "string" && vercelRuntimeRoleName) {
   schedulerApiPolicy.attachToRole(vercelRole);
 
   new Policy(stack, "VercelFinanceDataPolicy", {
+    policyName: "FinanceWorkerVercelDataPolicy",
     statements: [
       new PolicyStatement({
         actions: [
@@ -192,6 +192,14 @@ if (typeof vercelRuntimeRoleName === "string" && vercelRuntimeRoleName) {
   }).attachToRole(vercelRole);
 }
 
+const workerReservedConcurrencyRaw = app.node.tryGetContext("workerReservedConcurrency");
+const workerReservedConcurrency =
+  typeof workerReservedConcurrencyRaw === "number"
+    ? workerReservedConcurrencyRaw
+    : typeof workerReservedConcurrencyRaw === "string" && workerReservedConcurrencyRaw.trim()
+      ? Number.parseInt(workerReservedConcurrencyRaw, 10)
+      : undefined;
+
 const workerFunction = new NodejsFunction(stack, "WorkerFunction", {
   functionName: "finance-agent-worker",
   entry: join(__dirname, "lambda/finance-worker/handler.ts"),
@@ -201,7 +209,11 @@ const workerFunction = new NodejsFunction(stack, "WorkerFunction", {
   timeout: Duration.seconds(180),
   memorySize: 512,
   role: workerRole,
-  reservedConcurrentExecutions: 5,
+  ...(typeof workerReservedConcurrency === "number" &&
+  Number.isFinite(workerReservedConcurrency) &&
+  workerReservedConcurrency > 0
+    ? { reservedConcurrentExecutions: workerReservedConcurrency }
+    : {}),
   environment: {
     FINANCE_DATA_TABLE: financeDataTable.tableName,
     OPENROUTER_SECRET_ARN: openRouterSecret.secretArn,
