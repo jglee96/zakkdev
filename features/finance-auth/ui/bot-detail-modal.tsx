@@ -67,8 +67,8 @@ export function BotDetailModal({
         setError(data.error || "봇 삭제에 실패했습니다.");
         return;
       }
-      onDeleted?.(botId);
       onClose();
+      onDeleted?.(botId);
     } catch {
       setError("네트워크 오류가 발생했습니다.");
     } finally {

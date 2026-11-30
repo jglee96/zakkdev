@@ -132,6 +132,7 @@ interface FinanceState {
   selectBot: (botId: string) => void;
   setSelectedBotId: (botId: string | null) => void;
   setBots: (bots: Bot[]) => void;
+  addBot: (bot: Bot) => void;
   removeBot: (botId: string) => void;
   setMessages: (messages: Message[]) => void;
   mergeMessagesForBot: (botId: string, messages: Message[]) => void;
@@ -193,6 +194,10 @@ export const useFinanceStore = create<FinanceState>()((set) => ({
     }),
   setSelectedBotId: (botId) => set({ selectedBotId: botId ?? MAIN_BOT_ID }),
   setBots: (bots) => set({ bots }),
+  addBot: (bot) =>
+    set((state) => ({
+      bots: state.bots.some((b) => b.id === bot.id) ? state.bots : [...state.bots, bot],
+    })),
   removeBot: (botId) =>
     set((state) => ({
       bots: state.bots.filter((b) => b.id !== botId),

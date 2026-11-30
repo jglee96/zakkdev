@@ -284,8 +284,7 @@ export function FinanceShell({ initialData }: { initialData: FinanceShellSnapsho
         opened={createBotOpen}
         onClose={() => setCreateBotOpen(false)}
         onCreated={() => {
-          fetchBots();
-          setCreateBotOpen(false);
+          void fetchBots();
         }}
       />
     </AppShell>

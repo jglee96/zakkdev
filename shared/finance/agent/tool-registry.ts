@@ -158,7 +158,7 @@ export const TOOL_DEFINITIONS: Record<string, ToolDefinition> = {
   search_dart_filings: {
     name: "search_dart_filings",
     description:
-      "OpenDART에서 특정 상장사의 공시 목록을 검색합니다. corpName, stockCode(6자리), corpCode(8자리) 중 하나로 회사를 지정하세요.",
+      "OpenDART에서 특정 상장사의 공시 목록을 검색합니다. resolve_company로 corp_code를 확정한 뒤 호출하세요. purpose=outlook(기본)은 정기/거래소/주요사항 위주로 지분공시 소음을 제외합니다.",
     parameters: {
       type: "object",
       properties: {
@@ -184,7 +184,16 @@ export const TOOL_DEFINITIONS: Record<string, ToolDefinition> = {
         },
         filingType: {
           type: "string",
-          description: "공시 유형 필터 (선택)",
+          description: "pblntf_ty 단일 문자 (A 정기, I 거래소, B 주요사항, D 지분 등). 지정 시 outlook 대신 이 유형만 조회합니다.",
+        },
+        purpose: {
+          type: "string",
+          enum: ["outlook", "all"],
+          description: "outlook: A+I+B 병렬 조회 후 중요 공시 우선 (기본). all: 단일 list 조회.",
+        },
+        pageSize: {
+          type: "number",
+          description: "유형별 최대 건수 (기본 30)",
         },
       },
       additionalProperties: false,

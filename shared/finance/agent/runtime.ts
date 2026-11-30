@@ -9,6 +9,8 @@ import {
 } from "./types";
 import { callLLM, createLLMClient, createLLMConfig, LLMProviderError, type LLMConfig, type LLMCallOptions, type LLMResponse } from "./llm-provider";
 import { getToolsForBot, parseToolArguments, isToolAllowed } from "./tool-registry";
+import { getEffectiveAllowedTools } from "./effective-tools";
+import { SYNC_CHAT_KR_ANALYSIS_POLICY } from "./sync-chat-policy";
 import { getTemplateDefinition, isValidTemplate } from "./templates";
 import {
   createBot,
@@ -166,7 +168,10 @@ export async function runAgent(
 
   try {
     const templateDef = getTemplateDefinition(bot.template);
-    const systemPrompt = `${templateDef.defaultInstructions}\n\n${bot.instructions}\n\n${STRUCTURED_FINISH_INSTRUCTION}`;
+    const effectiveTools = getEffectiveAllowedTools(bot, runtime);
+    const syncPolicy =
+      runtime.allowNestedAgentRuns === false ? `\n\n${SYNC_CHAT_KR_ANALYSIS_POLICY}` : "";
+    const systemPrompt = `${templateDef.defaultInstructions}\n\n${bot.instructions}${syncPolicy}\n\n${STRUCTURED_FINISH_INSTRUCTION}`;
     const sourceRegistry = createSourceRegistry();
 
     const history = await getBotConversationHistory(
@@ -187,7 +192,7 @@ export async function runAgent(
       content: userMessage,
     });
 
-    const tools = getToolsForBot(bot.allowedTools);
+    const tools = getToolsForBot(effectiveTools);
     const baseExecutor = toolExecutor || createDefaultToolExecutor();
     const executor: ToolExecutor = async (name, args, ctx, rt) => {
       if (name === RESPOND_TOOL_NAME) {
@@ -398,7 +403,7 @@ export async function runAgent(
       const parallelCalls = toolCalls.filter((tc) => tc.name !== RESPOND_TOOL_NAME);
       const parallelResults = await Promise.all(
         parallelCalls.map(async (toolCall) => {
-          if (!isToolAllowed(toolCall.name, bot.allowedTools)) {
+          if (!isToolAllowed(toolCall.name, effectiveTools)) {
             return {
               toolCall,
               resultStr: JSON.stringify({ error: `Tool ${toolCall.name} is not allowed for this bot` }),

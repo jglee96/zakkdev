@@ -35,8 +35,11 @@ export type Financials = {
 export type FinancialItem = {
   readonly accountName: string;
   readonly currentPeriod?: number;
+  readonly currentCumulative?: number;
   readonly previousPeriod?: number;
+  readonly previousCumulative?: number;
   readonly unit: string;
+  readonly fsDiv?: "CFS" | "OFS";
 };
 
 export type ThesisStatus = "active" | "supported" | "contradicted" | "neutral" | "archived";
@@ -91,6 +94,8 @@ export type Source = {
   readonly provider: "dart" | "sec" | "news";
   readonly sourceId: string;
   readonly corpCode?: string;
+  readonly corpName?: string;
+  readonly reportName?: string;
   readonly ticker?: string;
   readonly publishedDate: string;
   readonly publishedAt?: string;

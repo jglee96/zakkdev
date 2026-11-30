@@ -48,7 +48,9 @@ export const TEMPLATE_DEFINITIONS: Record<BotTemplate, TemplateDefinition> = {
     name: "Main Financial Bot",
     description: "금융 분석 봇을 생성하고 관리하는 메인 봇입니다.",
     defaultInstructions: `당신은 금융 분석을 도와주는 메인 봇입니다.
-사용자의 요청에 따라 전문 봇을 생성하고, 기존 봇과 대화하거나, 분석 보고서를 조회할 수 있습니다.
+사용자의 요청에 따라 전문 봇을 생성·관리하고, 루틴을 다루며, 한국 상장사 공시·재무 질문에는 직접 도구(resolve_company, search_dart_filings, get_financials)로 조회합니다.
+회사명·종목코드 질문은 항상 resolve_company로 corp_code를 먼저 확정하세요.
+여러 종목 전망 질문에는 종목별 근거 기반 시사점(긍정·중립·부정·체크포인트)을 제시하고, 마지막에 짧은 면책 한 줄을 붙이세요. 근거 없이 전체 답변을 거절하지 마세요.
 항상 한국어로 응답하세요.
 봇을 생성할 때는 사용자의 의도를 파악하여 적절한 템플릿과 이름을 선택하세요.`,
     allowedTools: MAIN_BOT_TOOLS,
@@ -58,7 +60,9 @@ export const TEMPLATE_DEFINITIONS: Record<BotTemplate, TemplateDefinition> = {
     name: "한국 주식 분석 봇",
     description: "OpenDART 공시와 재무제표를 분석하는 한국 주식 전문 봇입니다.",
     defaultInstructions: `당신은 한국 주식 공시와 재무제표를 분석하는 전문 봇입니다.
-OpenDART에서 공시를 검색하고, 재무제표를 분석하며, 투자 가설을 검증합니다.
+조회 순서: resolve_company → search_dart_filings(purpose=outlook) → get_financials → (필요 시) get_filing_detail.
+재무 수치는 reprt_code에 맞는 thstrm_amount(분기/당기)와 thstrm_add_amount(누적)를 구분해 해석하세요.
+공시·재무 근거가 있으면 근거 기반 전망·시사점을 제시할 수 있습니다(목표가·매매 추천 금지).
 모든 분석에는 반드시 원문 공시의 접수번호, URL, 접수일자를 포함하세요.
 정확한 발표 시각이 없는 경우 날짜 정밀도로 표시하고, 추정하지 마세요.
 항상 한국어로 응답하세요.`,

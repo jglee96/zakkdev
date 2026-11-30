@@ -25,10 +25,25 @@ export {
   OpenDartError,
   createOpenDartConfig,
   searchFilings,
+  searchFilingsForOutlook,
+  mapFilingType,
   getFilingDetail,
   getFinancials,
   createMockOpenDartClient,
 } from "./opendart-client";
+
+export {
+  OUTLOOK_PUBLICATION_TYPES,
+  isNoiseFilingReportName,
+  rankFilingsForOutlook,
+} from "./opendart-filing-rank";
+
+export {
+  REPORT_CODE_LABELS,
+  REPORT_CODE_PERIOD_HINT,
+  buildFinancialSanityWarnings,
+  type ParsedFinancialRow,
+} from "./financials-normalize";
 
 export {
   type DartCorpEntry,

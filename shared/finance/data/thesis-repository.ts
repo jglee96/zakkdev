@@ -266,6 +266,8 @@ export async function saveSource(
     provider: "dart",
     sourceId: filing.receiptNo,
     corpCode: filing.corpCode,
+    corpName: filing.corpName,
+    reportName: filing.reportName,
     publishedDate: filing.publishedDate,
     publishedAt: filing.publishedAt,
     timePrecision: filing.timePrecision,

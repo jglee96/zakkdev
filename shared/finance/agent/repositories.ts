@@ -17,6 +17,7 @@ import {
 import type { Bot, BotStatus, BotTemplate, CreateBotInput, CreateMessageInput, Message, UpdateBotInput } from "./types";
 import { getDefaultTools, getTemplateDefinition, validateAllowedTools } from "./templates";
 import { buildLlmConversationHistory } from "./conversation-llm";
+import { dedupePersistedMessages } from "./message-dedupe";
 
 export class RepositoryError extends Error {
   constructor(
@@ -319,12 +320,14 @@ export async function getRecentMessages(
     })
   );
 
-  return (result.Items || [])
+  const loaded = (result.Items || [])
     .filter((item) => item.entityType === "Message")
     .map(itemToMessage)
     .filter((msg) => msg.botId === botId)
     .filter((msg) => (ownerId ? msg.ownerId === ownerId : true))
     .reverse();
+
+  return dedupePersistedMessages(loaded);
 }
 
 function itemToMessage(item: Record<string, unknown>): Message {
