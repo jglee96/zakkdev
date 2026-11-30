@@ -24,6 +24,7 @@ export {
   MAX_RECURSION_DEPTH,
   SYNC_DEADLINE_MS,
   SYNC_CALL_TIMEOUT_MS,
+  SYNC_LLM_TIMEOUT_USER_MESSAGE,
   WORKER_DEADLINE_MS,
   WORKER_CALL_TIMEOUT_MS,
 } from "./types";
@@ -60,6 +61,7 @@ export {
   getBot,
   listBots,
   updateBot,
+  deleteBot,
   createMessage,
   getRecentMessages,
   getBotConversationHistory,

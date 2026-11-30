@@ -2,13 +2,20 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import type { Bot, AgentRunContext, AgentRunResult, CreateBotInput, UpdateBotInput, BotTemplate } from "./types";
-import { MAX_RECURSION_DEPTH, SYNC_DEADLINE_MS, SYNC_CALL_TIMEOUT_MS } from "./types";
+import {
+  MAX_RECURSION_DEPTH,
+  SYNC_DEADLINE_MS,
+  SYNC_LLM_TIMEOUT_USER_MESSAGE,
+} from "./types";
 import { callLLM, createLLMClient, createLLMConfig, LLMProviderError, type LLMConfig, type LLMCallOptions, type LLMResponse } from "./llm-provider";
 import { getToolsForBot, parseToolArguments, isToolAllowed } from "./tool-registry";
+import { getEffectiveAllowedTools } from "./effective-tools";
+import { SYNC_CHAT_KR_ANALYSIS_POLICY } from "./sync-chat-policy";
 import { getTemplateDefinition, isValidTemplate } from "./templates";
 import {
   createBot,
   getBot,
+  getRepositoryConfig,
   listBots,
   updateBot,
   createMessage,
@@ -21,30 +28,86 @@ import { createSourceRegistry, type SourceRegistry } from "../chat/source-regist
 import { RESPOND_TOOL_NAME } from "../chat/respond-tool";
 import type { ValidatedAssistantMessage } from "../chat/types";
 import {
-  type CostConfig,
-  type RunTracker,
-  createRunTracker,
-  checkAllLimits,
-  recordStep,
-  recordCall,
-  findAllowedModel,
-  reserveBudget,
-  settleBudget,
-  keepReservation,
-  createBudgetClient,
-  getCostConfig,
-} from "../cost";
+  type UsageTracker,
+  createUsageTracker,
+  recordAgentStep,
+  recordAgentCall,
+} from "./usage-tracker";
+import { resolveSyncCallTimeoutMs } from "./sync-timeouts";
+import { formatToolResultForLlm } from "./tool-result-payload";
+import { logFinanceLlmCall } from "./llm-call-log";
 import type OpenAI from "openai";
-import type { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
 
 export type AgentRuntimeConfig = {
   readonly llmConfig: LLMConfig;
   readonly llmClient: OpenAI;
   readonly repoConfig: RepositoryConfig;
-  readonly costConfig: CostConfig;
-  readonly budgetClient: DynamoDBDocumentClient;
   readonly callLLMFn: typeof callLLM;
+  /** When false (default for /api/finance/chat), invoke_bot cannot start nested agent runs. */
+  readonly allowNestedAgentRuns?: boolean;
 };
+
+function trackLlmResponse(tracker: UsageTracker, response: LLMResponse): UsageTracker {
+  return recordAgentCall(
+    tracker,
+    response.usage.inputTokens,
+    response.usage.outputTokens,
+    response.usage.reportedCostUsd ?? 0,
+  );
+}
+
+type SyncLlmCallMeta = {
+  runId: string;
+  ownerId: string;
+  botId: string;
+  phase: "agent" | "finalize" | "repair";
+};
+
+async function callSyncLlm(
+  runtime: AgentRuntimeConfig,
+  meta: SyncLlmCallMeta,
+  deadlineAt: number,
+  options: LLMCallOptions,
+): Promise<LLMResponse> {
+  const started = Date.now();
+  const timeoutMs = resolveSyncCallTimeoutMs(runtime.llmConfig.timeoutMs, deadlineAt, started);
+  if (timeoutMs <= 0) {
+    throw new LLMProviderError("Insufficient time for LLM call", "timeout");
+  }
+
+  try {
+    const response = await runtime.callLLMFn(
+      runtime.llmClient,
+      { ...runtime.llmConfig, timeoutMs },
+      options,
+    );
+    logFinanceLlmCall({
+      runId: meta.runId,
+      ownerId: meta.ownerId,
+      botId: meta.botId,
+      model: response.model || runtime.llmConfig.model,
+      phase: meta.phase,
+      latencyMs: Date.now() - started,
+      inputTokens: response.usage.inputTokens,
+      outputTokens: response.usage.outputTokens,
+      outcome: "ok",
+    });
+    return response;
+  } catch (error) {
+    const outcome =
+      error instanceof LLMProviderError && error.code === "timeout" ? "timeout" : "error";
+    logFinanceLlmCall({
+      runId: meta.runId,
+      ownerId: meta.ownerId,
+      botId: meta.botId,
+      model: runtime.llmConfig.model,
+      phase: meta.phase,
+      latencyMs: Date.now() - started,
+      outcome,
+    });
+    throw error;
+  }
+}
 
 export type ToolExecutor = (
   name: string,
@@ -56,17 +119,12 @@ export type ToolExecutor = (
 export function createAgentRuntimeConfig(env: Partial<NodeJS.ProcessEnv> = process.env): AgentRuntimeConfig {
   const llmConfig = createLLMConfig(env);
   const llmClient = createLLMClient(llmConfig);
-  const { getRepositoryConfig } = require("./repositories");
   const repoConfig = getRepositoryConfig(env);
-  const costConfig = getCostConfig(env);
-  const budgetClient = createBudgetClient(env);
 
   return {
     llmConfig,
     llmClient,
     repoConfig,
-    costConfig,
-    budgetClient,
     callLLMFn: callLLM,
   };
 }
@@ -104,54 +162,27 @@ export async function runAgent(
     deadlineAt,
   };
 
-  const model = findAllowedModel(runtime.costConfig, runtime.llmConfig.model);
-  if (!model) {
-    return {
-      runId,
-      botId: bot.id,
-      status: "error",
-      error: `Model ${runtime.llmConfig.model} is not allowed`,
-      usage: { steps: 0, calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 },
-      durationMs: Date.now() - startedAt,
-    };
-  }
-
-  const reservationResult = parentContext
-    ? { success: true as const, reservation: { reservationId: `child-${runId}`, ownerId: bot.ownerId, runId, budgetDate: "", reservedUsd: 0, status: "reserved" as const, createdAt: 0, updatedAt: 0 } }
-    : await reserveBudget(runtime.budgetClient, runtime.costConfig, bot.ownerId, runId, runtime.costConfig.runLimits.maxCostUsd);
-
-  if (!reservationResult.success) {
-    return {
-      runId,
-      botId: bot.id,
-      status: "budget_exceeded",
-      error: reservationResult.reason === "budget_exceeded"
-        ? `Daily budget exceeded. Available: $${reservationResult.available.toFixed(4)}, Requested: $${reservationResult.requested.toFixed(4)}`
-        : "Budget reservation failed",
-      usage: { steps: 0, calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 },
-      durationMs: Date.now() - startedAt,
-    };
-  }
-
-  let tracker = createRunTracker(runId, bot.ownerId, runtime.costConfig, undefined, startedAt);
-  const reservationId = reservationResult.reservation.reservationId;
+  let tracker = createUsageTracker(runId, bot.ownerId);
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
 
   try {
     const templateDef = getTemplateDefinition(bot.template);
-    const systemPrompt = `${templateDef.defaultInstructions}\n\n${bot.instructions}\n\n${STRUCTURED_FINISH_INSTRUCTION}`;
+    const effectiveTools = getEffectiveAllowedTools(bot, runtime);
+    const syncPolicy =
+      runtime.allowNestedAgentRuns === false ? `\n\n${SYNC_CHAT_KR_ANALYSIS_POLICY}` : "";
+    const systemPrompt = `${templateDef.defaultInstructions}\n\n${bot.instructions}${syncPolicy}\n\n${STRUCTURED_FINISH_INSTRUCTION}`;
     const sourceRegistry = createSourceRegistry();
 
-    const history = await getBotConversationHistory(runtime.repoConfig, bot.id, 20);
+    const history = await getBotConversationHistory(
+      runtime.repoConfig,
+      bot.id,
+      20,
+      bot.ownerId,
+    );
     const messages: ChatCompletionMessageParam[] = [
       { role: "system", content: systemPrompt },
-      ...history.map((h) => ({
-        role: h.role as "user" | "assistant" | "tool",
-        content: h.content,
-        tool_calls: h.tool_calls,
-        tool_call_id: h.tool_call_id,
-      } as ChatCompletionMessageParam)),
+      ...(history as ChatCompletionMessageParam[]),
       { role: "user", content: userMessage },
     ];
 
@@ -161,7 +192,7 @@ export async function runAgent(
       content: userMessage,
     });
 
-    const tools = getToolsForBot(bot.allowedTools);
+    const tools = getToolsForBot(effectiveTools);
     const baseExecutor = toolExecutor || createDefaultToolExecutor();
     const executor: ToolExecutor = async (name, args, ctx, rt) => {
       if (name === RESPOND_TOOL_NAME) {
@@ -175,10 +206,9 @@ export async function runAgent(
       return result;
     };
 
-    for (let step = 0; step < runtime.costConfig.runLimits.maxSteps; step++) {
+    while (true) {
       const now = Date.now();
       if (now >= deadlineAt) {
-        await keepReservation(runtime.budgetClient, runtime.costConfig, reservationId, "timeout");
         return {
           runId,
           botId: bot.id,
@@ -189,42 +219,26 @@ export async function runAgent(
         };
       }
 
-      const estimatedInputTokens = JSON.stringify(messages).length / 4;
-      const limitCheck = checkAllLimits(tracker, runtime.llmConfig.model, estimatedInputTokens, model.pricing.maxOutputTokens, now);
-      if (!limitCheck.allowed) {
-        await settleBudget(runtime.budgetClient, runtime.costConfig, reservationId, tracker.usage.costUsd);
-        return {
-          runId,
-          botId: bot.id,
-          status: "budget_exceeded",
-          error: `Limit exceeded: ${limitCheck.reason}`,
-          usage: { steps: tracker.usage.steps, calls: tracker.usage.calls, inputTokens: totalInputTokens, outputTokens: totalOutputTokens, costUsd: tracker.usage.costUsd },
-          durationMs: now - startedAt,
-        };
-      }
-
-      tracker = recordStep(tracker);
+      tracker = recordAgentStep(tracker);
 
       let response: LLMResponse;
       try {
-        const timeoutMs = Math.min(SYNC_CALL_TIMEOUT_MS, deadlineAt - now - 1000);
-        if (timeoutMs <= 0) {
-          throw new LLMProviderError("Insufficient time for LLM call", "timeout");
-        }
-
-        response = await runtime.callLLMFn(runtime.llmClient, { ...runtime.llmConfig, timeoutMs }, {
-          messages,
-          tools: tools.length > 0 ? tools : undefined,
-          maxTokens: model.pricing.maxOutputTokens,
-        });
+        response = await callSyncLlm(
+          runtime,
+          { runId, ownerId: bot.ownerId, botId: bot.id, phase: "agent" },
+          deadlineAt,
+          {
+            messages,
+            tools: tools.length > 0 ? tools : undefined,
+          },
+        );
       } catch (error) {
         if (error instanceof LLMProviderError && error.code === "timeout") {
-          await keepReservation(runtime.budgetClient, runtime.costConfig, reservationId, "llm_timeout");
           return {
             runId,
             botId: bot.id,
             status: "timeout",
-            error: "LLM call timed out",
+            error: SYNC_LLM_TIMEOUT_USER_MESSAGE,
             usage: { steps: tracker.usage.steps, calls: tracker.usage.calls, inputTokens: totalInputTokens, outputTokens: totalOutputTokens, costUsd: tracker.usage.costUsd },
             durationMs: Date.now() - startedAt,
           };
@@ -232,7 +246,7 @@ export async function runAgent(
         throw error;
       }
 
-      tracker = recordCall(tracker, model, response.usage.inputTokens, response.usage.outputTokens);
+      tracker = trackLlmResponse(tracker, response);
       totalInputTokens += response.usage.inputTokens;
       totalOutputTokens += response.usage.outputTokens;
 
@@ -247,17 +261,62 @@ export async function runAgent(
       });
 
       if (response.toolCalls.length === 0) {
-        const timeoutMs = Math.min(SYNC_CALL_TIMEOUT_MS, deadlineAt - Date.now() - 1000);
-        const finalized = await finalizeAssistantResponse({
-          client: runtime.llmClient,
-          llmConfig: { ...runtime.llmConfig, timeoutMs: Math.max(1000, timeoutMs) },
-          sourceRegistry,
-          draftMarkdown: response.content || "",
+        const finalizeTimeoutMs = resolveSyncCallTimeoutMs(
+          runtime.llmConfig.timeoutMs,
+          deadlineAt,
+          Date.now(),
+        );
+        const finalizeStarted = Date.now();
+        let finalized;
+        try {
+          finalized = await finalizeAssistantResponse({
+            client: runtime.llmClient,
+            llmConfig: { ...runtime.llmConfig, timeoutMs: Math.max(1000, finalizeTimeoutMs) },
+            sourceRegistry,
+            draftMarkdown: response.content || "",
+          });
+        } catch (error) {
+          if (error instanceof LLMProviderError && error.code === "timeout") {
+            logFinanceLlmCall({
+              runId,
+              ownerId: bot.ownerId,
+              botId: bot.id,
+              model: runtime.llmConfig.model,
+              phase: "finalize",
+              latencyMs: Date.now() - finalizeStarted,
+              outcome: "timeout",
+            });
+            return {
+              runId,
+              botId: bot.id,
+              status: "timeout",
+              error: SYNC_LLM_TIMEOUT_USER_MESSAGE,
+              usage: {
+                steps: tracker.usage.steps,
+                calls: tracker.usage.calls,
+                inputTokens: totalInputTokens,
+                outputTokens: totalOutputTokens,
+                costUsd: tracker.usage.costUsd,
+              },
+              durationMs: Date.now() - startedAt,
+            };
+          }
+          throw error;
+        }
+        logFinanceLlmCall({
+          runId,
+          ownerId: bot.ownerId,
+          botId: bot.id,
+          model: runtime.llmConfig.model,
+          phase: finalized.repairAttempted ? "repair" : "finalize",
+          latencyMs: Date.now() - finalizeStarted,
+          inputTokens: finalized.repairUsage?.inputTokens,
+          outputTokens: finalized.repairUsage?.outputTokens,
+          outcome: "ok",
         });
         if (finalized.repairAttempted && finalized.repairUsage) {
-          tracker = recordCall(
+          tracker = recordAgentCall(
             tracker,
-            model,
             finalized.repairUsage.inputTokens,
             finalized.repairUsage.outputTokens,
           );
@@ -273,7 +332,6 @@ export async function runAgent(
           totalInputTokens,
           totalOutputTokens,
           runtime,
-          reservationId,
           parentContext,
           message: finalized.message,
         });
@@ -286,22 +344,39 @@ export async function runAgent(
         toolCalls: response.toolCalls,
       });
 
-      for (const toolCall of response.toolCalls) {
+      const toolCalls = response.toolCalls;
+
+      for (const toolCall of toolCalls) {
         if (toolCall.name === RESPOND_TOOL_NAME) {
           const args = parseToolArguments(toolCall.arguments);
           let finalMessage = await finalizeFromRespondTool(args, sourceRegistry);
           if (!finalMessage) {
-            const repairTimeoutMs = Math.min(SYNC_CALL_TIMEOUT_MS, deadlineAt - Date.now() - 1000);
+            const repairTimeoutMs = resolveSyncCallTimeoutMs(
+              runtime.llmConfig.timeoutMs,
+              deadlineAt,
+              Date.now(),
+            );
+            const repairStarted = Date.now();
             const finalized = await finalizeAssistantResponse({
               client: runtime.llmClient,
               llmConfig: { ...runtime.llmConfig, timeoutMs: Math.max(1000, repairTimeoutMs) },
               sourceRegistry,
               draftMarkdown: JSON.stringify(args),
             });
+            logFinanceLlmCall({
+              runId,
+              ownerId: bot.ownerId,
+              botId: bot.id,
+              model: runtime.llmConfig.model,
+              phase: "repair",
+              latencyMs: Date.now() - repairStarted,
+              inputTokens: finalized.repairUsage?.inputTokens,
+              outputTokens: finalized.repairUsage?.outputTokens,
+              outcome: "ok",
+            });
             if (finalized.repairAttempted && finalized.repairUsage) {
-              tracker = recordCall(
+              tracker = recordAgentCall(
                 tracker,
-                model,
                 finalized.repairUsage.inputTokens,
                 finalized.repairUsage.outputTokens,
               );
@@ -319,57 +394,46 @@ export async function runAgent(
             totalInputTokens,
             totalOutputTokens,
             runtime,
-            reservationId,
             parentContext,
             message: finalMessage,
           });
         }
+      }
 
-        if (!isToolAllowed(toolCall.name, bot.allowedTools)) {
-          messages.push({
-            role: "tool",
-            tool_call_id: toolCall.id,
-            content: JSON.stringify({ error: `Tool ${toolCall.name} is not allowed for this bot` }),
-          });
-          continue;
-        }
+      const parallelCalls = toolCalls.filter((tc) => tc.name !== RESPOND_TOOL_NAME);
+      const parallelResults = await Promise.all(
+        parallelCalls.map(async (toolCall) => {
+          if (!isToolAllowed(toolCall.name, effectiveTools)) {
+            return {
+              toolCall,
+              resultStr: JSON.stringify({ error: `Tool ${toolCall.name} is not allowed for this bot` }),
+            };
+          }
 
-        const args = parseToolArguments(toolCall.arguments);
-        let result: unknown;
+          const args = parseToolArguments(toolCall.arguments);
+          let result: unknown;
+          try {
+            result = await executor(toolCall.name, args, context, runtime);
+          } catch (error) {
+            result = { error: error instanceof Error ? error.message : "Tool execution failed" };
+          }
 
-        try {
-          result = await executor(toolCall.name, args, context, runtime);
-        } catch (error) {
-          result = { error: error instanceof Error ? error.message : "Tool execution failed" };
-        }
+          return {
+            toolCall,
+            resultStr: formatToolResultForLlm(result),
+          };
+        }),
+      );
 
-        const resultStr = JSON.stringify(result);
+      for (const { toolCall, resultStr } of parallelResults) {
         messages.push({
           role: "tool",
           tool_call_id: toolCall.id,
           content: resultStr,
         });
-
-        await createMessage(runtime.repoConfig, bot.ownerId, {
-          botId: bot.id,
-          role: "tool",
-          content: resultStr,
-          toolCallId: toolCall.id,
-        });
       }
     }
-
-    await settleBudget(runtime.budgetClient, runtime.costConfig, reservationId, tracker.usage.costUsd);
-    return {
-      runId,
-      botId: bot.id,
-      status: "budget_exceeded",
-      error: "Maximum steps exceeded",
-      usage: { steps: tracker.usage.steps, calls: tracker.usage.calls, inputTokens: totalInputTokens, outputTokens: totalOutputTokens, costUsd: tracker.usage.costUsd },
-      durationMs: Date.now() - startedAt,
-    };
   } catch (error) {
-    await keepReservation(runtime.budgetClient, runtime.costConfig, reservationId, "error");
     return {
       runId,
       botId: bot.id,
@@ -385,11 +449,10 @@ async function completeStructuredRun(params: {
   runId: string;
   bot: Bot;
   startedAt: number;
-  tracker: RunTracker;
+  tracker: UsageTracker;
   totalInputTokens: number;
   totalOutputTokens: number;
   runtime: AgentRuntimeConfig;
-  reservationId: string;
   parentContext?: AgentRunContext;
   message: ValidatedAssistantMessage;
 }): Promise<AgentRunResult> {
@@ -401,7 +464,6 @@ async function completeStructuredRun(params: {
     totalInputTokens,
     totalOutputTokens,
     runtime,
-    reservationId,
     parentContext,
     message,
   } = params;
@@ -415,10 +477,6 @@ async function completeStructuredRun(params: {
     datePrecision: message.datePrecision,
     structuredFallback: message.structuredFallback,
   });
-
-  if (!parentContext) {
-    await settleBudget(runtime.budgetClient, runtime.costConfig, reservationId, tracker.usage.costUsd);
-  }
 
   return {
     runId,
@@ -459,6 +517,7 @@ function createDefaultToolExecutor(): ToolExecutor {
         return executeInvokeBot(args, context, runtime);
       case "list_reports":
         return { reports: [], message: "보고서 기능은 P3에서 구현됩니다." };
+      case "resolve_company":
       case "search_dart_filings":
       case "get_filing_detail":
       case "get_financials":
@@ -588,6 +647,14 @@ async function executeInvokeBot(
     return { error: "botId와 message는 필수입니다." };
   }
 
+  if (runtime.allowNestedAgentRuns === false) {
+    return {
+      error:
+        "동기 채팅에서는 다른 봇(invoke_bot)을 실행할 수 없습니다. 이 봇의 도구(resolve_company, search_dart_filings 등)를 직접 사용하세요.",
+      code: "nested_agent_blocked",
+    };
+  }
+
   if (context.depth >= MAX_RECURSION_DEPTH) {
     return { error: `최대 재귀 깊이(${MAX_RECURSION_DEPTH})를 초과했습니다.` };
   }
@@ -649,48 +716,10 @@ export async function runAgentForWorker(
     deadlineAt,
   };
 
-  const model = findAllowedModel(runtime.costConfig, runtime.llmConfig.model);
-  if (!model) {
-    return {
-      runId,
-      botId: bot.id,
-      status: "error",
-      error: `Model ${runtime.llmConfig.model} is not allowed`,
-      usage: { steps: 0, calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 },
-      durationMs: Date.now() - startedAt,
-    };
-  }
-
-  let reservationId: string;
-  if (checkpoint?.budgetReservationId) {
-    reservationId = checkpoint.budgetReservationId;
-  } else {
-    const reservationResult = await reserveBudget(
-      runtime.budgetClient,
-      runtime.costConfig,
-      bot.ownerId,
-      runId,
-      runtime.costConfig.runLimits.maxCostUsd
-    );
-
-    if (!reservationResult.success) {
-      return {
-        runId,
-        botId: bot.id,
-        status: "budget_exceeded",
-        error: reservationResult.reason === "budget_exceeded"
-          ? `Daily budget exceeded. Available: $${reservationResult.available.toFixed(4)}`
-          : "Budget reservation failed",
-        usage: { steps: 0, calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 },
-        durationMs: Date.now() - startedAt,
-      };
-    }
-    reservationId = reservationResult.reservation.reservationId;
-  }
-
-  let tracker = createRunTracker(runId, bot.ownerId, runtime.costConfig, undefined, startedAt);
+  let tracker = createUsageTracker(runId, bot.ownerId);
   let totalInputTokens = 0;
   let totalOutputTokens = 0;
+  let step = checkpoint?.stepIndex ?? 0;
 
   try {
     const templateDef = getTemplateDefinition(bot.template);
@@ -698,17 +727,16 @@ export async function runAgentForWorker(
     const sourceRegistry = createSourceRegistry();
 
     let messages: ChatCompletionMessageParam[];
-    let startStep = 0;
 
     if (checkpoint?.messagesSnapshot) {
       try {
         messages = JSON.parse(checkpoint.messagesSnapshot);
-        startStep = checkpoint.stepIndex;
       } catch {
         messages = [
           { role: "system", content: systemPrompt },
           { role: "user", content: instruction },
         ];
+        step = 0;
       }
     } else {
       messages = [
@@ -731,7 +759,7 @@ export async function runAgentForWorker(
       return result;
     };
 
-    for (let step = startStep; step < runtime.costConfig.runLimits.maxSteps; step++) {
+    while (true) {
       const now = Date.now();
       const timeRemaining = deadlineAt - now;
 
@@ -739,7 +767,6 @@ export async function runAgentForWorker(
         const checkpointData = {
           stepIndex: step,
           messagesSnapshot: JSON.stringify(messages),
-          budgetReservationId: reservationId,
         };
         return {
           runId,
@@ -752,23 +779,11 @@ export async function runAgentForWorker(
         };
       }
 
-      const estimatedInputTokens = JSON.stringify(messages).length / 4;
-      const limitCheck = checkAllLimits(tracker, runtime.llmConfig.model, estimatedInputTokens, model.pricing.maxOutputTokens, now);
-      if (!limitCheck.allowed) {
-        await settleBudget(runtime.budgetClient, runtime.costConfig, reservationId, tracker.usage.costUsd);
-        return {
-          runId,
-          botId: bot.id,
-          status: "budget_exceeded",
-          error: `Limit exceeded: ${limitCheck.reason}`,
-          usage: { steps: tracker.usage.steps, calls: tracker.usage.calls, inputTokens: totalInputTokens, outputTokens: totalOutputTokens, costUsd: tracker.usage.costUsd },
-          durationMs: now - startedAt,
-        };
-      }
-
-      tracker = recordStep(tracker);
+      tracker = recordAgentStep(tracker);
+      step += 1;
 
       let response: LLMResponse;
+      const workerCallStarted = Date.now();
       try {
         const timeoutMs = Math.min(WORKER_CALL_TIMEOUT_MS, timeRemaining - 5000);
         if (timeoutMs <= 0) {
@@ -778,20 +793,40 @@ export async function runAgentForWorker(
         response = await runtime.callLLMFn(runtime.llmClient, { ...runtime.llmConfig, timeoutMs }, {
           messages,
           tools: tools.length > 0 ? tools : undefined,
-          maxTokens: model.pricing.maxOutputTokens,
+        });
+        logFinanceLlmCall({
+          runId,
+          ownerId: bot.ownerId,
+          botId: bot.id,
+          model: response.model || runtime.llmConfig.model,
+          phase: "agent",
+          latencyMs: Date.now() - workerCallStarted,
+          inputTokens: response.usage.inputTokens,
+          outputTokens: response.usage.outputTokens,
+          outcome: "ok",
         });
       } catch (error) {
+        if (error instanceof LLMProviderError && error.code === "timeout") {
+          logFinanceLlmCall({
+            runId,
+            ownerId: bot.ownerId,
+            botId: bot.id,
+            model: runtime.llmConfig.model,
+            phase: "agent",
+            latencyMs: Date.now() - workerCallStarted,
+            outcome: "timeout",
+          });
+        }
         if (error instanceof LLMProviderError && error.code === "timeout") {
           const checkpointData = {
             stepIndex: step,
             messagesSnapshot: JSON.stringify(messages),
-            budgetReservationId: reservationId,
           };
           return {
             runId,
             botId: bot.id,
             status: "timeout",
-            error: "LLM call timed out",
+            error: SYNC_LLM_TIMEOUT_USER_MESSAGE,
             usage: { steps: tracker.usage.steps, calls: tracker.usage.calls, inputTokens: totalInputTokens, outputTokens: totalOutputTokens, costUsd: tracker.usage.costUsd },
             durationMs: Date.now() - startedAt,
             checkpoint: checkpointData,
@@ -800,7 +835,7 @@ export async function runAgentForWorker(
         throw error;
       }
 
-      tracker = recordCall(tracker, model, response.usage.inputTokens, response.usage.outputTokens);
+      tracker = trackLlmResponse(tracker, response);
       totalInputTokens += response.usage.inputTokens;
       totalOutputTokens += response.usage.outputTokens;
 
@@ -823,9 +858,8 @@ export async function runAgentForWorker(
           draftMarkdown: response.content || "",
         });
         if (finalized.repairAttempted && finalized.repairUsage) {
-          tracker = recordCall(
+          tracker = recordAgentCall(
             tracker,
-            model,
             finalized.repairUsage.inputTokens,
             finalized.repairUsage.outputTokens,
           );
@@ -833,7 +867,6 @@ export async function runAgentForWorker(
           totalOutputTokens += finalized.repairUsage.outputTokens;
         }
 
-        await settleBudget(runtime.budgetClient, runtime.costConfig, reservationId, tracker.usage.costUsd);
         const message = finalized.message;
         return {
           runId,
@@ -863,9 +896,8 @@ export async function runAgentForWorker(
               draftMarkdown: JSON.stringify(args),
             });
             if (finalized.repairAttempted && finalized.repairUsage) {
-              tracker = recordCall(
+              tracker = recordAgentCall(
                 tracker,
-                model,
                 finalized.repairUsage.inputTokens,
                 finalized.repairUsage.outputTokens,
               );
@@ -875,7 +907,6 @@ export async function runAgentForWorker(
             finalMessage = finalized.message;
           }
 
-          await settleBudget(runtime.budgetClient, runtime.costConfig, reservationId, tracker.usage.costUsd);
           return {
             runId,
             botId: bot.id,
@@ -909,7 +940,7 @@ export async function runAgentForWorker(
           result = { error: error instanceof Error ? error.message : "Tool execution failed" };
         }
 
-        const resultStr = JSON.stringify(result);
+        const resultStr = formatToolResultForLlm(result);
         messages.push({
           role: "tool",
           tool_call_id: toolCall.id,
@@ -917,18 +948,7 @@ export async function runAgentForWorker(
         });
       }
     }
-
-    await settleBudget(runtime.budgetClient, runtime.costConfig, reservationId, tracker.usage.costUsd);
-    return {
-      runId,
-      botId: bot.id,
-      status: "budget_exceeded",
-      error: "Maximum steps exceeded",
-      usage: { steps: tracker.usage.steps, calls: tracker.usage.calls, inputTokens: totalInputTokens, outputTokens: totalOutputTokens, costUsd: tracker.usage.costUsd },
-      durationMs: Date.now() - startedAt,
-    };
   } catch (error) {
-    await keepReservation(runtime.budgetClient, runtime.costConfig, reservationId, "error");
     return {
       runId,
       botId: bot.id,

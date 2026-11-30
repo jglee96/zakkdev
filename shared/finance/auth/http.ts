@@ -9,7 +9,11 @@ export function jsonResponse(body: unknown, status = 200, extraHeaders?: Headers
 }
 
 export function hasTrustedOrigin(request: Request, config: AuthConfig) {
-  return request.headers.get("origin") === config.origin;
+  const origin = request.headers.get("origin");
+  if (!origin) {
+    return false;
+  }
+  return config.allowedOrigins.includes(origin);
 }
 
 export function readSessionCookie(request: Request, config: AuthConfig) {

@@ -16,7 +16,8 @@ import {
 import { FinanceModal } from "./FinanceModal";
 import { BOT_TEMPLATE_CATALOG, type BotTemplateMeta } from "./bot-template-meta";
 import { BotAvatar } from "./bot-avatar";
-import type { BotTemplate } from "../store/finance-store";
+import type { Bot, BotTemplate } from "../store/finance-store";
+import { useFinanceStore } from "../store/finance-store";
 import classes from "./finance-ui.module.css";
 
 const CREATE_TEMPLATES = BOT_TEMPLATE_CATALOG.filter((t) => t.template !== "main");
@@ -28,7 +29,7 @@ export function CreateBotModal({
 }: {
   opened: boolean;
   onClose: () => void;
-  onCreated: () => void;
+  onCreated: (bot?: Bot) => void;
 }) {
   const [name, setName] = useState("");
   const [template, setTemplate] = useState<BotTemplate>("kr-stock");
@@ -64,11 +65,16 @@ export function CreateBotModal({
         return;
       }
 
+      const createdBot = data.bot as Bot | undefined;
+      if (createdBot) {
+        useFinanceStore.getState().addBot(createdBot);
+      }
+
       setName("");
       setTemplate("kr-stock");
       setInstructions("");
-      onCreated();
       onClose();
+      onCreated(createdBot);
     } catch {
       setError("네트워크 오류가 발생했습니다.");
     } finally {
@@ -80,7 +86,7 @@ export function CreateBotModal({
     <FinanceModal opened={opened} onClose={onClose} title="새 Bot 만들기" size="lg" data-testid="create-bot-modal">
       <Stack gap="md">
         <Text size="sm" className={classes.loginIntro}>
-          전문 템플릿을 고르면 도구와 기본 지시가 자동 설정됩니다. 메인 봇은 언제든 다른 봇을 호출할 수 있습니다.
+          전문 템플릿을 고르면 도구와 기본 지시가 자동 설정됩니다. 메인 봇은 공시·재무 조회를 직접 수행합니다.
         </Text>
         <SimpleGrid cols={{ base: 1, sm: 3 }} spacing="sm">
           {CREATE_TEMPLATES.map((item) => (

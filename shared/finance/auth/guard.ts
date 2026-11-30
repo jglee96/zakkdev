@@ -1,5 +1,5 @@
 import "server-only";
-import { getAuthConfig } from "./config";
+import { AuthConfigurationError, getAuthConfig } from "./config";
 import { hasTrustedOrigin, jsonResponse, readSessionCookie } from "./http";
 import { verifySession } from "./session";
 
@@ -13,7 +13,12 @@ export async function requireFinanceSession(request: Request) {
     const session = await verifySession(readSessionCookie(request, config), config);
     if (!session) return { response: jsonResponse({ error: "로그인이 필요합니다." }, 401) };
     return { session, config };
-  } catch {
+  } catch (error) {
+    if (error instanceof AuthConfigurationError) {
+      console.error("[finance/auth/guard] AuthConfigurationError", error.field);
+    } else if (error instanceof Error) {
+      console.error("[finance/auth/guard]", error.name);
+    }
     return { response: jsonResponse({ error: "금융 서비스를 이용할 수 없습니다." }, 503) };
   }
 }

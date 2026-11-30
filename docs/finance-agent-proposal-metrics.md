@@ -11,7 +11,7 @@
 
 | 영역 | 측정 근거 | 결과 (요약) |
 |------|-----------|-------------|
-| 비용 가드레일 | `shared/finance/cost/config.ts` + 통합 테스트 | Run당 상한 **$0.50**, 기본 일일 예산 **$5.00** (환경변수로 변경 가능) |
+| 비용 가드레일 | OpenRouter 키 설정 + usage 리포팅 | 앱은 토큰·(선택) provider `costUsd`만 기록; **Run/일일 상한은 앱에서 미적용** |
 | 데모 정확도 | `demo-scenario.integration.test.ts` (7단계, Mock) | 공시 분석·가설 저장·URL 무결성·메모리 복원 **전부 통과** |
 | UI 출처 표시 | `finance-ui.e2e.ts` | 출처 카드 ≥2, 날짜 정밀도 배지 표시 검증 |
 | 복원력 | `worker.integration.test.ts` 등 | 강제 종료 복구 4건, 중복 Run 방지, DLQ 3건, reconciliation 3건 — **통합 82/82 통과** |
@@ -20,17 +20,12 @@
 
 ## 2. 비용 (Cost)
 
-### 2.1 정책 상한 (코드 기본값, 실측 아님)
+### 2.1 정책 (운영)
 
-`getCostConfig()` 기본값 (`shared/finance/cost/config.ts`):
-
-| 항목 | 값 | 비고 |
-|------|-----|------|
-| Run당 최대 비용 (`maxCostUsd`) | **0.5 USD** | `FINANCE_RUN_MAX_COST_USD`로 재정의 가능 |
-| Run당 최대 스텝 | 6 | |
-| Run당 최대 LLM 호출 | 20 | |
-| Run당 최대 시간 | 50,000 ms | |
-| 일일 예산 (`dailyBudgetUsd`) | **5.0 USD** | `FINANCE_DAILY_BUDGET_USD`로 재정의 가능 (통합 테스트 예시: 10.0) |
+- **모델 allowlist, Run당 비용/스텝/호출 상한, DynamoDB 일일 예약**은 에이전트 런타임에서 제거됨 (2026-10).
+- **지출·모델 제한**은 OpenRouter API 키 설정으로 관리.
+- 런타임은 `inputTokens` / `outputTokens`를 집계하며, OpenRouter가 `usage.total_cost` 등을 반환하면 `costUsd`에 **정보용**으로만 반영 (강제 없음).
+- `FinanceBudget` CDK 스택·`getBudgetConfig()` / `budget.integration.test.ts`는 레거시 Dynamo 일일 예산 모듈 테스트용.
 
 **미측정**: OpenRouter/실제 모델 단가로 집계한 프로덕션 일별 사용량.
 
@@ -42,7 +37,7 @@
 |----------|-------|-------|------------|-----------|
 | Mock LLM 공시 검색·분석 (Step 2) | **2** | **2** | **0.000375** | 113 ms |
 
-- 비용 계산: `calculateActualCost` + 허용 모델 가격표 (Mock LLM이 반환한 input/output 토큰 기반).
+- Mock LLM은 가격표 기반 `costUsd`를 내지 않을 수 있음 (토큰 수만 신뢰).
 - **Mock 기반**이며, 실 API 호출 비용이 아님.
 
 ### 2.3 UI E2E 시드 Run (스크린샷용 Mock 데이터)

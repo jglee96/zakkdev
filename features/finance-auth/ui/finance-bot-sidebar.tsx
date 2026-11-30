@@ -128,7 +128,15 @@ export function FinanceBotSidebar({
         </Stack>
       </Stack>
 
-      <BotDetailModal bot={settingsBot} onClose={() => setSettingsBot(null)} onUpdated={onRefresh} />
+      <BotDetailModal
+        bot={settingsBot}
+        onClose={() => setSettingsBot(null)}
+        onUpdated={onRefresh}
+        onDeleted={(deletedId) => {
+          useFinanceStore.getState().removeBot(deletedId);
+          onRefresh();
+        }}
+      />
     </>
   );
 }

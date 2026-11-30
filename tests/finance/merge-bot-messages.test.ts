@@ -27,3 +27,13 @@ test("mergeBotMessages replaces server-backed rows but keeps optimistic local-* 
   assert.ok(merged.some((m) => m.id === "other-bot"));
   assert.ok(!merged.some((m) => m.id === "old-server"));
 });
+
+test("mergeBotMessages dedupes identical user content", () => {
+  const merged = mergeBotMessages(
+    [base({ id: "local-1", content: "same" })],
+    "bot-a",
+    [base({ id: "srv-1", content: "same", createdAt: 2 })],
+  );
+  const userRows = merged.filter((m) => m.botId === "bot-a" && m.role === "user");
+  assert.equal(userRows.length, 1);
+});

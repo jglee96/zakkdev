@@ -1,11 +1,12 @@
 import { requireFinanceSession } from "@/shared/finance/auth/guard";
 import { jsonResponse } from "@/shared/finance/auth/http";
 import {
-  getBot,
+  deleteBot,
   updateBot,
   getRepositoryConfig,
   getBotConversationHistory,
   resolveBotForOwner,
+  RepositoryError,
 } from "@/shared/finance/agent";
 import { toFinanceBot } from "@/shared/finance/shell/serializers";
 
@@ -45,7 +46,7 @@ export async function GET(request: Request, { params }: Params) {
     let history;
     if (includeHistory) {
       const limit = Math.min(50, Number(url.searchParams.get("historyLimit")) || 20);
-      history = await getBotConversationHistory(repoConfig, bot.id, limit);
+      history = await getBotConversationHistory(repoConfig, bot.id, limit, auth.session.ownerId);
     }
 
     return jsonResponse({
@@ -105,5 +106,32 @@ export async function PATCH(request: Request, { params }: Params) {
     const message = error instanceof Error ? error.message : "봇 수정에 실패했습니다.";
     const status = message.includes("not found") ? 404 : 500;
     return jsonResponse({ error: message }, status);
+  }
+}
+
+export async function DELETE(request: Request, { params }: Params) {
+  const auth = await requireFinanceSession(request);
+  if ("response" in auth) {
+    return auth.response;
+  }
+
+  const { botId } = await params;
+
+  try {
+    const repoConfig = getRepositoryConfig();
+    const bot = await resolveBotForOwner(repoConfig, auth.session.ownerId, botId);
+    if (!bot) {
+      return jsonResponse({ error: "봇을 찾을 수 없습니다." }, 404);
+    }
+
+    await deleteBot(repoConfig, auth.session.ownerId, bot.id);
+    return jsonResponse({ ok: true, botId: bot.id });
+  } catch (error) {
+    console.error("[DELETE /api/finance/bots/:botId] failed:", error);
+    if (error instanceof RepositoryError) {
+      const status = error.code === "not_found" ? 404 : error.code === "validation" ? 400 : 500;
+      return jsonResponse({ error: error.message }, status);
+    }
+    return jsonResponse({ error: "봇 삭제에 실패했습니다." }, 500);
   }
 }

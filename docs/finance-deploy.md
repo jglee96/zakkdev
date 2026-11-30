@@ -44,7 +44,7 @@ pnpm infra:finance-github-oidc deploy -c githubRepository=jglee96/zakkdev
 | `FINANCE_VERCEL_RUNTIME_ROLE_NAME` | `finance-vercel-runtime` (must match CDK) |
 | `FINANCE_VERCEL_TEAM_SLUG` | Vercel team URL slug |
 | `FINANCE_VERCEL_PROJECT_NAME` | Vercel project name (e.g. `zakkdev`) |
-| `FINANCE_BUDGET_TABLE_ARN` | optional, for worker deploy context |
+| `FINANCE_BUDGET_TABLE_ARN` | optional IAM for legacy `FinanceBudget` stack (not required for chat/worker LLM runs) |
 | `FINANCE_DATA_TABLE_NAME` | optional fixed DynamoDB table name |
 | `FINANCE_VERCEL_ENVIRONMENTS` | optional; e.g. `production,preview` for Vercel OIDC |
 | `FINANCE_WORKER_RESERVED_CONCURRENCY` | optional; omit on new accounts (see §2b) |
@@ -97,7 +97,7 @@ pnpm infra:finance-vercel-oidc deploy \
 pnpm infra:finance-auth synth
 pnpm infra:finance-auth deploy -c runtimeRoleName=finance-vercel-runtime
 
-# Daily LLM budget (optional but recommended)
+# Legacy daily budget table (optional — agent runtime no longer reads it; spending caps use OpenRouter key settings)
 pnpm infra:finance-budget deploy -c runtimeRoleName=finance-vercel-runtime
 
 # Worker queue, single data table, scheduler roles, bundled worker Lambda
@@ -248,7 +248,7 @@ Create secrets **before** or **after** CDK deploy: CDK references secrets by nam
 |----------|--------|
 | `FINANCE_PASSWORD_HASH` | Argon2 PHC hash (`pnpm finance:credentials`) |
 | `FINANCE_SESSION_SECRET` | Random 32+ bytes base64url |
-| `FINANCE_APP_ORIGIN` | Exact site origin (e.g. `https://zakklee.dev`) |
+| `FINANCE_APP_ORIGIN` | **Production:** exact HTTPS origin (e.g. `https://zakklee.dev`). **Vercel Preview:** optional — if unset, `https://${VERCEL_URL}` and `https://${VERCEL_BRANCH_URL}` are allowed when present. |
 | `FINANCE_AUTH_TABLE` | `FinanceAuth` stack output `AuthTableName` |
 | `AWS_REGION` | Same as tables |
 | `AWS_ROLE_ARN` | Vercel OIDC runtime role ARN (recommended on Vercel) |
@@ -258,6 +258,10 @@ Create secrets **before** or **after** CDK deploy: CDK references secrets by nam
 | Variable | Source |
 |----------|--------|
 | `FINANCE_DATA_TABLE` | `FinanceWorker` output `FinanceDataTableName` |
+
+### Chat API duration (Vercel Hobby)
+
+`app/api/finance/chat/route.ts` sets `maxDuration = 60`. On **Vercel Hobby**, Serverless Functions must use **1–60 seconds** unless **Fluid Compute** is enabled on the project (then higher `maxDuration` values are allowed). The agent run deadline (`SYNC_DEADLINE_MS`, currently **55s**) stays under that cap; each LLM call still uses **45s** by default (`SYNC_CALL_TIMEOUT_MS`) or `FINANCE_LLM_TIMEOUT_MS`, bounded by the remaining deadline.
 
 ### Scheduler (production)
 

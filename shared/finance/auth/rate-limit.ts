@@ -16,26 +16,28 @@ export function getClientIdentity(request: Request, config: AuthConfig, env: Par
   if (env.VERCEL === "1") {
     // Vercel overwrites this header at its edge. Do not trust a client-supplied X-Forwarded-For.
     const ip = request.headers.get("x-vercel-forwarded-for")?.trim();
-    if (!ip || !isIP(ip)) throw new AuthConfigurationError();
+    if (!ip || !isIP(ip)) throw new AuthConfigurationError("FINANCE_VERCEL_FORWARDED_FOR");
     return createHmac("sha256", config.signingKey).update(ip).digest("hex");
   }
-  const local = ["localhost", "127.0.0.1", "[::1]"].includes(new URL(config.origin).hostname);
+  const local = config.allowedOrigins.some((origin) =>
+    ["localhost", "127.0.0.1", "[::1]"].includes(new URL(origin).hostname),
+  );
   const dynamodbLocal =
     Boolean(env.FINANCE_DYNAMODB_ENDPOINT) &&
     ["localhost", "127.0.0.1", "[::1]"].includes(new URL(env.FINANCE_DYNAMODB_ENDPOINT!).hostname);
   if (local && (env.NODE_ENV !== "production" || dynamodbLocal)) return "local-development";
-  throw new AuthConfigurationError();
+  throw new AuthConfigurationError("FINANCE_APP_ORIGIN");
 }
 
 export function createRateLimitClient(env: Partial<NodeJS.ProcessEnv> = process.env) {
   const region = env.AWS_REGION || env.AWS_DEFAULT_REGION;
-  if (!region) throw new AuthConfigurationError();
+  if (!region) throw new AuthConfigurationError("AWS_REGION");
   let endpoint: string | undefined;
   try {
     endpoint = resolveFinanceLocalDynamoEndpoint(env);
   } catch (error) {
     if (error instanceof FinanceAwsConfigError) {
-      throw new AuthConfigurationError();
+      throw new AuthConfigurationError("FINANCE_DYNAMODB_ENDPOINT");
     }
     throw error;
   }

@@ -17,24 +17,29 @@ import {
   type AgentRuntimeConfig,
   type Bot,
 } from "../../shared/finance/agent";
-import { getCostConfig, createBudgetClient } from "../../shared/finance/cost";
-
 let client: DynamoDBDocumentClient;
 let rawClient: DynamoDBClient;
 const dataTableName = `FinanceAgentTest-${randomUUID()}`;
-const budgetTableName = `FinanceBudgetTest-${randomUUID()}`;
 
 const repoConfig = {
   tableName: dataTableName,
   client: null as unknown as DynamoDBDocumentClient,
 };
 
-const costConfig = getCostConfig({
-  FINANCE_BUDGET_TABLE: budgetTableName,
-  FINANCE_DAILY_BUDGET_USD: "10.0",
-  FINANCE_RUN_MAX_STEPS: "6",
-  FINANCE_RUN_MAX_COST_USD: "0.5",
-});
+function mockAgentRuntime(mock: ReturnType<typeof createMockLLMClient>): AgentRuntimeConfig {
+  return {
+    llmConfig: {
+      apiKey: "mock",
+      baseURL: "mock",
+      model: "mock/model",
+      maxRetries: 0,
+      timeoutMs: 20000,
+    },
+    llmClient: mock.client,
+    repoConfig,
+    callLLMFn: mock.callLLM,
+  };
+}
 
 before(async () => {
   rawClient = new DynamoDBClient({
@@ -58,15 +63,6 @@ before(async () => {
     })
   );
 
-  await rawClient.send(
-    new CreateTableCommand({
-      TableName: budgetTableName,
-      KeySchema: [{ AttributeName: "pk", KeyType: "HASH" }],
-      AttributeDefinitions: [{ AttributeName: "pk", AttributeType: "S" }],
-      BillingMode: "PAY_PER_REQUEST",
-    })
-  );
-
   client = DynamoDBDocumentClient.from(rawClient, {
     marshallOptions: { removeUndefinedValues: true },
   });
@@ -75,7 +71,6 @@ before(async () => {
 
 after(async () => {
   await rawClient.send(new DeleteTableCommand({ TableName: dataTableName })).catch(() => undefined);
-  await rawClient.send(new DeleteTableCommand({ TableName: budgetTableName })).catch(() => undefined);
   rawClient.destroy();
 });
 
@@ -230,7 +225,7 @@ test("getBotConversationHistory returns OpenAI-compatible format", async () => {
   assert.equal(history[0].content, "테스트 메시지");
 });
 
-test("runAgent executes with mock LLM and respects budget", async () => {
+test("runAgent executes with mock LLM", async () => {
   const bot = await createBot(repoConfig, ownerId, {
     template: "main",
     name: "런타임 테스트 봇",
@@ -246,26 +241,7 @@ test("runAgent executes with mock LLM and respects budget", async () => {
   ];
 
   const mock = createMockLLMClient(mockResponses);
-  const budgetClient = createBudgetClient({
-    NODE_ENV: "development",
-    AWS_REGION: "ap-northeast-2",
-    FINANCE_DYNAMODB_ENDPOINT: process.env.FINANCE_DYNAMODB_ENDPOINT || "http://127.0.0.1:8000",
-  });
-
-  const runtimeConfig: AgentRuntimeConfig = {
-    llmConfig: {
-      apiKey: "mock",
-      baseURL: "mock",
-      model: "anthropic/claude-3-haiku",
-      maxRetries: 0,
-      timeoutMs: 20000,
-    },
-    llmClient: mock.client,
-    repoConfig,
-    costConfig: { ...costConfig, tableName: budgetTableName },
-    budgetClient,
-    callLLMFn: mock.callLLM,
-  };
+  const runtimeConfig = mockAgentRuntime(mock);
 
   const result = await runAgent(bot, "안녕하세요", runtimeConfig);
 
@@ -302,26 +278,7 @@ test("runAgent executes tool calls correctly", async () => {
   ];
 
   const mock = createMockLLMClient(mockResponses);
-  const budgetClient = createBudgetClient({
-    NODE_ENV: "development",
-    AWS_REGION: "ap-northeast-2",
-    FINANCE_DYNAMODB_ENDPOINT: process.env.FINANCE_DYNAMODB_ENDPOINT || "http://127.0.0.1:8000",
-  });
-
-  const runtimeConfig: AgentRuntimeConfig = {
-    llmConfig: {
-      apiKey: "mock",
-      baseURL: "mock",
-      model: "anthropic/claude-3-haiku",
-      maxRetries: 0,
-      timeoutMs: 20000,
-    },
-    llmClient: mock.client,
-    repoConfig,
-    costConfig: { ...costConfig, tableName: budgetTableName },
-    budgetClient,
-    callLLMFn: mock.callLLM,
-  };
+  const runtimeConfig = mockAgentRuntime(mock);
 
   const result = await runAgent(bot, "봇 목록 보여줘", runtimeConfig);
 
@@ -357,26 +314,7 @@ test("runAgent rejects disallowed tools", async () => {
   ];
 
   const mock = createMockLLMClient(mockResponses);
-  const budgetClient = createBudgetClient({
-    NODE_ENV: "development",
-    AWS_REGION: "ap-northeast-2",
-    FINANCE_DYNAMODB_ENDPOINT: process.env.FINANCE_DYNAMODB_ENDPOINT || "http://127.0.0.1:8000",
-  });
-
-  const runtimeConfig: AgentRuntimeConfig = {
-    llmConfig: {
-      apiKey: "mock",
-      baseURL: "mock",
-      model: "anthropic/claude-3-haiku",
-      maxRetries: 0,
-      timeoutMs: 20000,
-    },
-    llmClient: mock.client,
-    repoConfig,
-    costConfig: { ...costConfig, tableName: budgetTableName },
-    budgetClient,
-    callLLMFn: mock.callLLM,
-  };
+  const runtimeConfig = mockAgentRuntime(mock);
 
   const result = await runAgent(bot, "봇 만들어줘", runtimeConfig);
   assert.equal(result.status, "completed");
@@ -413,29 +351,10 @@ test("runAgent respects recursion depth limit", async () => {
   });
 
   const mock = createMockLLMClient(mockResponses);
-  const budgetClient = createBudgetClient({
-    NODE_ENV: "development",
-    AWS_REGION: "ap-northeast-2",
-    FINANCE_DYNAMODB_ENDPOINT: process.env.FINANCE_DYNAMODB_ENDPOINT || "http://127.0.0.1:8000",
-  });
-
-  const runtimeConfig: AgentRuntimeConfig = {
-    llmConfig: {
-      apiKey: "mock",
-      baseURL: "mock",
-      model: "anthropic/claude-3-haiku",
-      maxRetries: 0,
-      timeoutMs: 20000,
-    },
-    llmClient: mock.client,
-    repoConfig,
-    costConfig: { ...costConfig, tableName: budgetTableName },
-    budgetClient,
-    callLLMFn: mock.callLLM,
-  };
+  const runtimeConfig = mockAgentRuntime(mock);
 
   const result = await runAgent(mainBot, "다른 봇 호출해줘", runtimeConfig);
-  assert.ok(result.status === "completed" || result.status === "budget_exceeded");
+  assert.ok(result.status === "completed" || result.status === "error");
 });
 
 test("conversation is restored after bot restart", async () => {
@@ -466,26 +385,7 @@ test("conversation is restored after bot restart", async () => {
   ];
 
   const mock = createMockLLMClient(mockResponses);
-  const budgetClient = createBudgetClient({
-    NODE_ENV: "development",
-    AWS_REGION: "ap-northeast-2",
-    FINANCE_DYNAMODB_ENDPOINT: process.env.FINANCE_DYNAMODB_ENDPOINT || "http://127.0.0.1:8000",
-  });
-
-  const runtimeConfig: AgentRuntimeConfig = {
-    llmConfig: {
-      apiKey: "mock",
-      baseURL: "mock",
-      model: "anthropic/claude-3-haiku",
-      maxRetries: 0,
-      timeoutMs: 20000,
-    },
-    llmClient: mock.client,
-    repoConfig,
-    costConfig: { ...costConfig, tableName: budgetTableName },
-    budgetClient,
-    callLLMFn: mock.callLLM,
-  };
+  const runtimeConfig = mockAgentRuntime(mock);
 
   const result = await runAgent(bot, "이전 대화 기억해?", runtimeConfig);
   assert.equal(result.status, "completed");

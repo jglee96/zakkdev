@@ -1,18 +1,14 @@
 import { requireFinanceSession } from "@/shared/finance/auth/guard";
 import { jsonResponse } from "@/shared/finance/auth/http";
 import {
-  getRepositoryConfig,
   runAgent,
-  createLLMConfig,
-  createLLMClient,
-  callLLM,
+  createAgentRuntimeConfig,
   LLMProviderError,
   TEMPLATE_DEFINITIONS,
   createBot,
   resolveBotForOwner,
   type AgentRuntimeConfig,
 } from "@/shared/finance/agent";
-import { getCostConfig, createBudgetClient } from "@/shared/finance/cost";
 import { MAIN_BOT_ID } from "@/shared/finance/constants";
 
 export const runtime = "nodejs";
@@ -44,21 +40,11 @@ export async function POST(request: Request) {
   const botId = body.botId || MAIN_BOT_ID;
 
   try {
-    const repoConfig = getRepositoryConfig();
-    const costConfig = getCostConfig();
-    const budgetClient = createBudgetClient();
-
     let runtimeConfig: AgentRuntimeConfig;
     try {
-      const llmConfig = createLLMConfig();
-      const llmClient = createLLMClient(llmConfig);
       runtimeConfig = {
-        llmConfig,
-        llmClient,
-        repoConfig,
-        costConfig,
-        budgetClient,
-        callLLMFn: callLLM,
+        ...createAgentRuntimeConfig(),
+        allowNestedAgentRuns: false,
       };
     } catch (error) {
       if (error instanceof LLMProviderError && error.code === "config_error") {
@@ -67,6 +53,7 @@ export async function POST(request: Request) {
       throw error;
     }
 
+    const repoConfig = runtimeConfig.repoConfig;
     let bot = await resolveBotForOwner(repoConfig, auth.session.ownerId, botId);
 
     if (!bot && botId === MAIN_BOT_ID) {

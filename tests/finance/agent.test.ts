@@ -125,6 +125,7 @@ test("LLM config requires OPENROUTER_API_KEY", () => {
   const config = createLLMConfig({ OPENROUTER_API_KEY: "test-key" });
   assert.equal(config.apiKey, "test-key");
   assert.equal(config.baseURL, "https://openrouter.ai/api/v1");
+  assert.equal(config.model, "anthropic/claude-haiku-5.5");
   assert.equal(config.maxRetries, 0);
 });
 
@@ -170,8 +171,13 @@ test("mock LLM client returns configured responses", async () => {
 
 test("agent constants are properly configured", () => {
   assert.equal(MAX_RECURSION_DEPTH, 3);
-  assert.equal(SYNC_DEADLINE_MS, 50000);
-  assert.equal(SYNC_CALL_TIMEOUT_MS, 20000);
+  assert.equal(SYNC_DEADLINE_MS, 55_000);
+  assert.equal(SYNC_CALL_TIMEOUT_MS, 45_000);
+});
+
+test("createLLMConfig defaults timeout to SYNC_CALL_TIMEOUT_MS", () => {
+  const config = createLLMConfig({ OPENROUTER_API_KEY: "test-key" });
+  assert.equal(config.timeoutMs, SYNC_CALL_TIMEOUT_MS);
 });
 
 test("main bot tools include required management tools", () => {
@@ -182,6 +188,7 @@ test("main bot tools include required management tools", () => {
 });
 
 test("kr-stock tools include DART and thesis tools", () => {
+  assert.ok(KR_STOCK_TOOLS.includes("resolve_company"));
   assert.ok(KR_STOCK_TOOLS.includes("search_dart_filings"));
   assert.ok(KR_STOCK_TOOLS.includes("get_financials"));
   assert.ok(KR_STOCK_TOOLS.includes("find_relevant_theses"));

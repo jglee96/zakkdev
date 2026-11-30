@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { before, after, test } from "node:test";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
@@ -31,7 +34,6 @@ import {
   type ThesisRepositoryConfig,
 } from "../../shared/finance/data/thesis-repository";
 import type { Thesis } from "../../shared/finance/data/types";
-import { getCostConfig, createBudgetClient } from "../../shared/finance/cost";
 import {
   FIXTURE_FILINGS,
   SAMSUNG_CORP_NAME,
@@ -42,7 +44,6 @@ import {
 const isIntegration = process.env.TEST_TYPE === "integration";
 
 const dataTableName = `DemoScenario-${randomUUID()}`;
-const budgetTableName = `DemoBudget-${randomUUID()}`;
 let rawClient: DynamoDBClient;
 let dynamoClient: DynamoDBDocumentClient;
 let repoConfig: RepositoryConfig;
@@ -77,22 +78,15 @@ before(async () => {
     })
   );
 
-  await rawClient.send(
-    new CreateTableCommand({
-      TableName: budgetTableName,
-      KeySchema: [{ AttributeName: "pk", KeyType: "HASH" }],
-      AttributeDefinitions: [{ AttributeName: "pk", AttributeType: "S" }],
-      BillingMode: "PAY_PER_REQUEST",
-    })
-  );
-
   dynamoClient = DynamoDBDocumentClient.from(rawClient, {
     marshallOptions: { removeUndefinedValues: true },
   });
   repoConfig = { tableName: dataTableName, client: dynamoClient };
   thesisConfig = { tableName: dataTableName, client: dynamoClient };
 
-  const mockDartClient = createMockOpenDartClient(createTestFixtures());
+  const fixtureDir = dirname(fileURLToPath(import.meta.url));
+  const corpCodeXml = readFileSync(join(fixtureDir, "fixtures/opendart-corp-codes.xml"), "utf8");
+  const mockDartClient = createMockOpenDartClient({ ...createTestFixtures(), corpCodeXml });
   setMockDartClient(mockDartClient);
 });
 
@@ -102,7 +96,6 @@ after(async () => {
   setMockDartClient(undefined);
 
   await rawClient.send(new DeleteTableCommand({ TableName: dataTableName })).catch(() => undefined);
-  await rawClient.send(new DeleteTableCommand({ TableName: budgetTableName })).catch(() => undefined);
   rawClient.destroy();
 });
 
@@ -177,18 +170,6 @@ test("Demo Step 2: Mock LLM으로 공시 검색 및 분석", { skip: !isIntegrat
   ];
 
   const mock = createMockLLMClient(mockResponses);
-  const costConfig = getCostConfig({
-    FINANCE_BUDGET_TABLE: budgetTableName,
-    FINANCE_RUN_MAX_STEPS: "10",
-    FINANCE_RUN_MAX_CALLS: "20",
-    FINANCE_RUN_MAX_COST_USD: "5.0",
-    FINANCE_DAILY_BUDGET_USD: "50.0",
-  });
-  const budgetClient = createBudgetClient({
-    NODE_ENV: "development",
-    AWS_REGION: "ap-northeast-2",
-    FINANCE_DYNAMODB_ENDPOINT: process.env.FINANCE_DYNAMODB_ENDPOINT || "http://127.0.0.1:8000",
-  });
 
   runtime = {
     llmConfig: {
@@ -200,8 +181,6 @@ test("Demo Step 2: Mock LLM으로 공시 검색 및 분석", { skip: !isIntegrat
     },
     llmClient: mock.client,
     repoConfig,
-    costConfig: { ...costConfig, tableName: budgetTableName },
-    budgetClient,
     callLLMFn: mock.callLLM,
   };
 
@@ -340,19 +319,10 @@ test("Demo Step 4: 추가 공시로 가설 업데이트 (반박 증거)", { skip
 
   const mock = createMockLLMClient(mockResponses);
 
-  const step4CostConfig = getCostConfig({
-    FINANCE_BUDGET_TABLE: budgetTableName,
-    FINANCE_RUN_MAX_STEPS: "10",
-    FINANCE_RUN_MAX_CALLS: "20",
-    FINANCE_RUN_MAX_COST_USD: "5.0",
-    FINANCE_DAILY_BUDGET_USD: "50.0",
-  });
-
-  runtime = { 
-    ...runtime, 
-    llmClient: mock.client, 
+  runtime = {
+    ...runtime,
+    llmClient: mock.client,
     callLLMFn: mock.callLLM,
-    costConfig: { ...step4CostConfig, tableName: budgetTableName },
   };
 
   const result = await runAgent(

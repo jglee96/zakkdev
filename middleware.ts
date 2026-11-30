@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { getAuthConfig } from "@/shared/finance/auth/config";
+import { AuthConfigurationError, getAuthConfig } from "@/shared/finance/auth/config";
 import { hasTrustedOrigin, jsonResponse, readSessionCookie } from "@/shared/finance/auth/http";
 import { verifySession } from "@/shared/finance/auth/session";
 
@@ -26,7 +26,12 @@ export async function middleware(request: NextRequest) {
     const response = NextResponse.next();
     response.headers.set("Cache-Control", "no-store");
     return response;
-  } catch {
+  } catch (error) {
+    if (error instanceof AuthConfigurationError) {
+      console.error("[finance/middleware] AuthConfigurationError", error.field);
+    } else if (error instanceof Error) {
+      console.error("[finance/middleware]", error.name);
+    }
     if (isApi) return jsonResponse({ error: "금융 서비스를 이용할 수 없습니다." }, 503);
     const response = NextResponse.redirect(new URL("/finance/login", request.url));
     response.headers.set("Cache-Control", "no-store");

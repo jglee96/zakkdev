@@ -8,7 +8,11 @@ import {
   extractPriorReceiptNo,
 } from "../../shared/finance/data/types";
 import { validateNumericConsistency, buildComparisonReport } from "../../shared/finance/data/thesis-repository";
-import { createMockOpenDartClient, type MockOpenDartClient } from "../../shared/finance/data/opendart-client";
+import {
+  createMockOpenDartClient,
+  type MockOpenDartClient,
+  OpenDartError,
+} from "../../shared/finance/data/opendart-client";
 import type { Filing, Thesis, Evidence, Financials } from "../../shared/finance/data/types";
 import {
   FIXTURE_FILINGS,
@@ -211,9 +215,11 @@ before(() => {
   });
 });
 
-test("MockOpenDartClient.searchFilings: 전체 공시 검색", async () => {
-  const results = await mockClient.searchFilings({});
-  assert.equal(results.length, FIXTURE_FILINGS.length);
+test("MockOpenDartClient.searchFilings: corp_code 없으면 거부", async () => {
+  await assert.rejects(
+    () => mockClient.searchFilings({}),
+    (err) => err instanceof OpenDartError
+  );
 });
 
 test("MockOpenDartClient.searchFilings: 기업코드로 필터링", async () => {
@@ -222,12 +228,13 @@ test("MockOpenDartClient.searchFilings: 기업코드로 필터링", async () => 
 });
 
 test("MockOpenDartClient.searchFilings: 기업명으로 필터링", async () => {
-  const results = await mockClient.searchFilings({ corpName: "삼성" });
+  const results = await mockClient.searchFilings({ corpCode: SAMSUNG_CORP_CODE, corpName: "삼성" });
   assert.ok(results.every((f) => f.corpName.includes("삼성")));
 });
 
 test("MockOpenDartClient.searchFilings: 날짜 범위 필터링", async () => {
   const results = await mockClient.searchFilings({
+    corpCode: SAMSUNG_CORP_CODE,
     startDate: "2026-09-01",
     endDate: "2026-09-30",
   });
@@ -238,7 +245,7 @@ test("MockOpenDartClient.searchFilings: 날짜 범위 필터링", async () => {
 });
 
 test("MockOpenDartClient.searchFilings: pageSize 제한", async () => {
-  const results = await mockClient.searchFilings({ pageSize: 2 });
+  const results = await mockClient.searchFilings({ corpCode: SAMSUNG_CORP_CODE, pageSize: 2 });
   assert.ok(results.length <= 2);
 });
 

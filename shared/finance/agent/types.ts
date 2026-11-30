@@ -98,7 +98,9 @@ export type AgentRunResult = {
 };
 
 export const MAX_RECURSION_DEPTH = 3;
-export const SYNC_DEADLINE_MS = 50000;
-export const SYNC_CALL_TIMEOUT_MS = 20000;
+export const SYNC_DEADLINE_MS = 55_000;
+export const SYNC_CALL_TIMEOUT_MS = 45_000;
+export const SYNC_LLM_TIMEOUT_USER_MESSAGE =
+  "모델 응답이 너무 오래 걸려 중단했어요. 질문을 조금 좁혀 다시 시도해 주세요.";
 export const WORKER_DEADLINE_MS = 120000;
 export const WORKER_CALL_TIMEOUT_MS = 40000;

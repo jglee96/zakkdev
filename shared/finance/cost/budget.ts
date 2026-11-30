@@ -16,7 +16,7 @@ import {
   FinanceAwsConfigError,
   resolveFinanceLocalDynamoEndpoint,
 } from "../aws/credentials";
-import { CostConfigurationError, type CostConfig } from "./config";
+import { CostConfigurationError, type BudgetConfig } from "./config";
 
 export type BudgetReservation = {
   readonly reservationId: string;
@@ -79,7 +79,7 @@ function getExpiresAt(budgetDate: string): number {
 
 export async function reserveBudget(
   client: DynamoDBDocumentClient,
-  config: CostConfig,
+  config: BudgetConfig,
   ownerId: string,
   runId: string,
   requestedUsd: number,
@@ -198,7 +198,7 @@ export async function reserveBudget(
 
 export async function settleBudget(
   client: DynamoDBDocumentClient,
-  config: CostConfig,
+  config: BudgetConfig,
   reservationId: string,
   actualCostUsd: number,
   now = new Date()
@@ -306,7 +306,7 @@ export async function settleBudget(
 
 export async function releaseBudget(
   client: DynamoDBDocumentClient,
-  config: CostConfig,
+  config: BudgetConfig,
   reservationId: string,
   now = new Date()
 ): Promise<SettleResult> {
@@ -315,7 +315,7 @@ export async function releaseBudget(
 
 export async function getOwnerDailyUsage(
   client: DynamoDBDocumentClient,
-  config: CostConfig,
+  config: BudgetConfig,
   ownerId: string,
   now = new Date()
 ): Promise<{ spent: number; reserved: number; available: number } | null> {
@@ -344,7 +344,7 @@ export async function getOwnerDailyUsage(
 
 export async function keepReservation(
   client: DynamoDBDocumentClient,
-  config: CostConfig,
+  config: BudgetConfig,
   reservationId: string,
   reason: string,
   now = new Date()

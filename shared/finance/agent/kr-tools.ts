@@ -3,15 +3,25 @@ import type { AgentRunContext } from "./types";
 import type { AgentRuntimeConfig, ToolExecutor } from "./runtime";
 import {
   type Filing,
+  type Financials,
   type Thesis,
   type Evidence,
   type ThesisStatus,
   type MockOpenDartClient,
+  type CorpResolveResult,
+  type DartCorpEntry,
   OpenDartError,
   createOpenDartConfig,
   searchFilings,
+  searchFilingsForOutlook,
   getFilingDetail as dartGetFilingDetail,
   getFinancials as dartGetFinancials,
+  getSource,
+  REPORT_CODE_LABELS,
+  REPORT_CODE_PERIOD_HINT,
+  buildFinancialSanityWarnings,
+  type ParsedFinancialRow,
+  resolveDartCompany,
   createThesis,
   findThesesBySubject,
   updateThesis,
@@ -35,41 +45,143 @@ export function getMockDartClient(): MockOpenDartClient | undefined {
   return mockDartClient;
 }
 
+function formatResolveCandidates(candidates: DartCorpEntry[]) {
+  return candidates.map((c) => ({
+    corpCode: c.corpCode,
+    corpName: c.corpName,
+    stockCode: c.stockCode,
+  }));
+}
+
+async function resolveKrCompany(
+  args: Record<string, unknown>
+): Promise<CorpResolveResult> {
+  const query = {
+    corpName: typeof args.corpName === "string" ? args.corpName : undefined,
+    corpCode: typeof args.corpCode === "string" ? args.corpCode : undefined,
+    stockCode: typeof args.stockCode === "string" ? args.stockCode : undefined,
+  };
+
+  if (mockDartClient?.resolveCompany) {
+    return mockDartClient.resolveCompany(query);
+  }
+
+  const config = createOpenDartConfig();
+  return resolveDartCompany(config, query);
+}
+
+function companyResolutionError(result: CorpResolveResult): Record<string, unknown> | null {
+  if (result.status === "ambiguous") {
+    return {
+      error: `"${result.query}"에 해당하는 기업이 여러 건입니다. stockCode 또는 corpCode를 지정하거나 resolve_company로 확인하세요.`,
+      candidates: formatResolveCandidates(result.candidates),
+    };
+  }
+  if (result.status === "not_found") {
+    return {
+      error: `DART에서 "${result.query || "(입력 없음)"}" 기업을 찾지 못했습니다. 정확한 상장명 또는 6자리 종목코드를 입력하세요.`,
+    };
+  }
+  return null;
+}
+
+export async function executeResolveCompany(
+  args: Record<string, unknown>,
+  _context: AgentRunContext,
+  _runtime: AgentRuntimeConfig
+): Promise<unknown> {
+  const corpName = args.corpName as string | undefined;
+  const corpCode = args.corpCode as string | undefined;
+  const stockCode = args.stockCode as string | undefined;
+
+  if (!corpName && !corpCode && !stockCode) {
+    return { error: "corpName, stockCode, corpCode(8자리) 중 하나는 필수입니다." };
+  }
+
+  try {
+    const result = await resolveKrCompany(args);
+    if (result.status === "found") {
+      return {
+        company: {
+          corpCode: result.entry.corpCode,
+          corpName: result.entry.corpName,
+          stockCode: result.entry.stockCode,
+        },
+        message: "기업을 확인했습니다.",
+      };
+    }
+    const block = companyResolutionError(result);
+    if (block) {
+      return block;
+    }
+    return { error: "기업 조회에 실패했습니다." };
+  } catch (error) {
+    if (error instanceof OpenDartError && error.code === "config_error") {
+      return { error: "OpenDART API 키가 설정되지 않았습니다.", code: error.code };
+    }
+    return { error: error instanceof Error ? error.message : "기업 코드 조회에 실패했습니다." };
+  }
+}
+
 export async function executeSearchDartFilings(
   args: Record<string, unknown>,
   context: AgentRunContext,
   runtime: AgentRuntimeConfig
 ): Promise<unknown> {
-  const corpName = args.corpName as string | undefined;
-  const corpCode = args.corpCode as string | undefined;
+  const stockCode = args.stockCode as string | undefined;
   const startDate = args.startDate as string | undefined;
   const endDate = args.endDate as string | undefined;
   const filingType = args.filingType as string | undefined;
+  const purpose = (args.purpose as string | undefined) ?? "outlook";
+  const pageSize = typeof args.pageSize === "number" ? args.pageSize : 30;
 
-  if (!corpName && !corpCode) {
-    return { error: "corpName 또는 corpCode 중 하나는 필수입니다." };
+  if (!args.corpName && !args.corpCode && !stockCode) {
+    return { error: "corpName, stockCode, corpCode(8자리 또는 6자리 종목코드) 중 하나는 필수입니다." };
   }
 
   try {
+    const resolved = await resolveKrCompany(args);
+    const resolutionBlock = companyResolutionError(resolved);
+    if (resolutionBlock || resolved.status !== "found") {
+      return resolutionBlock ?? { error: "기업을 확인하지 못했습니다." };
+    }
+    const company = resolved.entry;
+    const dartCorpCode = company.corpCode;
+
     let filings: Filing[];
+    let outlookMeta: Record<string, unknown> = {};
 
     if (mockDartClient) {
       filings = await mockDartClient.searchFilings({
-        corpName,
-        corpCode,
+        corpCode: dartCorpCode,
         startDate,
         endDate,
         filingType,
+        pageSize,
       });
     } else {
       const config = createOpenDartConfig();
-      filings = await searchFilings(config, {
-        corpName,
-        corpCode,
-        startDate,
-        endDate,
-        filingType,
-      });
+      if (purpose === "outlook" && !filingType) {
+        const outlook = await searchFilingsForOutlook(
+          config,
+          { corpCode: dartCorpCode, startDate, endDate, pageSize },
+          Date.now(),
+          20,
+        );
+        filings = outlook.filings;
+        outlookMeta = {
+          publicationTypesQueried: outlook.publicationTypesQueried,
+          highlightedFilings: outlook.summary,
+        };
+      } else {
+        filings = await searchFilings(config, {
+          corpCode: dartCorpCode,
+          startDate,
+          endDate,
+          filingType,
+          pageSize,
+        });
+      }
     }
 
     for (const filing of filings) {
@@ -87,6 +199,11 @@ export async function executeSearchDartFilings(
     }
 
     return {
+      resolvedCompany: {
+        corpCode: company.corpCode,
+        corpName: company.corpName,
+        stockCode: company.stockCode,
+      },
       filings: filings.map((f) => ({
         receiptNo: f.receiptNo,
         corpName: f.corpName,
@@ -97,9 +214,10 @@ export async function executeSearchDartFilings(
         isCorrection: f.isCorrection,
       })),
       count: filings.length,
+      ...outlookMeta,
       message: filings.length > 0
-        ? `${filings.length}건의 공시를 찾았습니다.`
-        : "검색 결과가 없습니다.",
+        ? `${company.corpName} 공시 ${filings.length}건을 찾았습니다.`
+        : `${company.corpName}에 대한 검색 결과가 없습니다.`,
     };
   } catch (error) {
     if (error instanceof OpenDartError) {
@@ -143,10 +261,31 @@ export async function executeGetFilingDetail(
       };
     }
 
+    const repo = {
+      tableName: runtime.repoConfig.tableName,
+      client: runtime.repoConfig.client,
+    };
+    const cached = await getSource(repo, "dart", receiptNo);
+
+    const hint = cached
+      ? {
+          corpCode: cached.corpCode,
+          corpName: cached.corpName,
+          reportName: cached.reportName,
+          publishedDate: cached.publishedDate,
+          url: cached.url,
+          filingType: "기타",
+        }
+      : undefined;
+
     const config = createOpenDartConfig();
-    const detail = await dartGetFilingDetail(config, receiptNo);
+    const detail = await dartGetFilingDetail(config, receiptNo, Date.now(), hint);
     if (!detail) {
-      return { error: "공시를 찾을 수 없습니다.", receiptNo };
+      return {
+        error: "공시 본문을 가져오지 못했습니다. DART 원문 URL을 참조하세요.",
+        receiptNo,
+        url: hint?.url ?? `https://dart.fss.or.kr/dsaf001/main.do?rcpNo=${receiptNo}`,
+      };
     }
 
     return {
@@ -159,6 +298,10 @@ export async function executeGetFilingDetail(
         url: detail.url,
         isCorrection: detail.isCorrection,
         priorReceiptNo: detail.priorReceiptNo,
+        contentPreview: detail.content
+          ? detail.content.slice(0, 2000)
+          : undefined,
+        contentAvailable: Boolean(detail.content),
       },
     };
   } catch (error) {
@@ -174,81 +317,100 @@ export async function executeGetFinancials(
   context: AgentRunContext,
   runtime: AgentRuntimeConfig
 ): Promise<unknown> {
-  const corpCode = args.corpCode as string;
   const year = args.year as string;
   const reportCode = args.reportCode as "11013" | "11012" | "11014" | "11011";
 
-  if (!corpCode || !year || !reportCode) {
-    return { error: "corpCode, year, reportCode는 모두 필수입니다." };
+  if (!year || !reportCode) {
+    return { error: "year, reportCode는 필수입니다. corpCode(8자리) 또는 corpName/stockCode로 기업을 지정하세요." };
+  }
+
+  if (!args.corpCode && !args.corpName && !args.stockCode) {
+    return { error: "corpCode(8자리), corpName, stockCode(6자리) 중 하나는 필수입니다." };
   }
 
   try {
+    const resolved = await resolveKrCompany(args);
+    const resolutionBlock = companyResolutionError(resolved);
+    if (resolutionBlock || resolved.status !== "found") {
+      return resolutionBlock ?? { error: "기업을 확인하지 못했습니다." };
+    }
+    const company = resolved.entry;
+    const corpCode = company.corpCode;
+
     if (mockDartClient) {
-      const financials = await mockDartClient.getFinancials({ corpCode, year, reportCode });
+      const financials = await mockDartClient.getFinancials({
+        corpCode,
+        year,
+        reportCode,
+        corpName: company.corpName,
+      });
       if (!financials) {
         return { error: "재무제표를 찾을 수 없습니다.", corpCode, year, reportCode };
       }
 
-      const validatedItems = financials.items.map((item) => {
-        const currentValidation = validateNumericConsistency(item.currentPeriod, item.unit);
-        const previousValidation = validateNumericConsistency(item.previousPeriod, item.unit);
-
-        return {
-          accountName: item.accountName,
-          currentPeriod: currentValidation.normalized,
-          previousPeriod: previousValidation.normalized,
-          unit: item.unit,
-          warnings: [
-            currentValidation.error,
-            previousValidation.error,
-          ].filter(Boolean),
-        };
-      });
-
-      return {
-        corpCode: financials.corpCode,
-        year: financials.year,
-        reportCode: financials.reportCode,
-        items: validatedItems,
-        fetchedAt: financials.fetchedAt,
-      };
+      return formatFinancialsToolResult(financials, company.corpName);
     }
 
     const config = createOpenDartConfig();
-    const financials = await dartGetFinancials(config, { corpCode, year, reportCode });
+    const financials = await dartGetFinancials(config, {
+      corpCode,
+      year,
+      reportCode,
+      corpName: company.corpName,
+    });
     if (!financials) {
       return { error: "재무제표를 찾을 수 없습니다.", corpCode, year, reportCode };
     }
 
-    const validatedItems = financials.items.map((item) => {
-      const currentValidation = validateNumericConsistency(item.currentPeriod, item.unit);
-      const previousValidation = validateNumericConsistency(item.previousPeriod, item.unit);
-
-      return {
-        accountName: item.accountName,
-        currentPeriod: currentValidation.normalized,
-        previousPeriod: previousValidation.normalized,
-        unit: item.unit,
-        warnings: [
-          currentValidation.error,
-          previousValidation.error,
-        ].filter(Boolean),
-      };
-    });
-
-    return {
-      corpCode: financials.corpCode,
-      year: financials.year,
-      reportCode: financials.reportCode,
-      items: validatedItems,
-      fetchedAt: financials.fetchedAt,
-    };
+    return formatFinancialsToolResult(financials, company.corpName);
   } catch (error) {
     if (error instanceof OpenDartError) {
       return { error: error.message, code: error.code };
     }
     return { error: error instanceof Error ? error.message : "재무제표 조회에 실패했습니다." };
   }
+}
+
+function formatFinancialsToolResult(financials: Financials, corpName: string) {
+  const validatedItems = financials.items.map((item) => {
+    const currentValidation = validateNumericConsistency(item.currentPeriod, item.unit);
+    const previousValidation = validateNumericConsistency(item.previousPeriod, item.unit);
+    const cumulativeValidation = validateNumericConsistency(item.currentCumulative, item.unit);
+
+    return {
+      accountName: item.accountName,
+      currentPeriod: currentValidation.normalized,
+      currentCumulative: cumulativeValidation.normalized,
+      previousPeriod: previousValidation.normalized,
+      previousCumulative: item.previousCumulative,
+      unit: item.unit,
+      fsDiv: item.fsDiv,
+      warnings: [currentValidation.error, previousValidation.error, cumulativeValidation.error].filter(Boolean),
+    };
+  });
+
+  const parsedRows: ParsedFinancialRow[] = validatedItems.map((item) => ({
+    accountName: item.accountName,
+    currentPeriod: item.currentPeriod,
+    currentCumulative: item.currentCumulative,
+    previousPeriod: item.previousPeriod,
+    previousCumulative: item.previousCumulative,
+    unit: item.unit,
+  }));
+
+  const sanityWarnings = buildFinancialSanityWarnings(financials.reportCode, parsedRows);
+
+  return {
+    corpCode: financials.corpCode,
+    corpName,
+    year: financials.year,
+    reportCode: financials.reportCode,
+    reportCodeLabel: REPORT_CODE_LABELS[financials.reportCode] ?? financials.reportCode,
+    periodHint: REPORT_CODE_PERIOD_HINT[financials.reportCode],
+    items: validatedItems,
+    sanityWarnings,
+    fetchedAt: financials.fetchedAt,
+  };
 }
 
 export async function executeFindRelevantTheses(
@@ -411,6 +573,8 @@ export async function executeSaveInsight(
 export function createKRToolExecutor(): ToolExecutor {
   return async (name, args, context, runtime) => {
     switch (name) {
+      case "resolve_company":
+        return executeResolveCompany(args, context, runtime);
       case "search_dart_filings":
         return executeSearchDartFilings(args, context, runtime);
       case "get_filing_detail":
