@@ -41,6 +41,8 @@ export type AgentRuntimeConfig = {
   readonly llmClient: OpenAI;
   readonly repoConfig: RepositoryConfig;
   readonly callLLMFn: typeof callLLM;
+  /** When false (default for /api/finance/chat), invoke_bot cannot start nested agent runs. */
+  readonly allowNestedAgentRuns?: boolean;
 };
 
 function trackLlmResponse(tracker: UsageTracker, response: LLMResponse): UsageTracker {
@@ -167,15 +169,15 @@ export async function runAgent(
     const systemPrompt = `${templateDef.defaultInstructions}\n\n${bot.instructions}\n\n${STRUCTURED_FINISH_INSTRUCTION}`;
     const sourceRegistry = createSourceRegistry();
 
-    const history = await getBotConversationHistory(runtime.repoConfig, bot.id, 20);
+    const history = await getBotConversationHistory(
+      runtime.repoConfig,
+      bot.id,
+      20,
+      bot.ownerId,
+    );
     const messages: ChatCompletionMessageParam[] = [
       { role: "system", content: systemPrompt },
-      ...history.map((h) => ({
-        role: h.role as "user" | "assistant" | "tool",
-        content: h.content,
-        tool_calls: h.tool_calls,
-        tool_call_id: h.tool_call_id,
-      } as ChatCompletionMessageParam)),
+      ...(history as ChatCompletionMessageParam[]),
       { role: "user", content: userMessage },
     ];
 
@@ -337,7 +339,9 @@ export async function runAgent(
         toolCalls: response.toolCalls,
       });
 
-      for (const toolCall of response.toolCalls) {
+      const toolCalls = response.toolCalls;
+
+      for (const toolCall of toolCalls) {
         if (toolCall.name === RESPOND_TOOL_NAME) {
           const args = parseToolArguments(toolCall.arguments);
           let finalMessage = await finalizeFromRespondTool(args, sourceRegistry);
@@ -389,37 +393,38 @@ export async function runAgent(
             message: finalMessage,
           });
         }
+      }
 
-        if (!isToolAllowed(toolCall.name, bot.allowedTools)) {
-          messages.push({
-            role: "tool",
-            tool_call_id: toolCall.id,
-            content: JSON.stringify({ error: `Tool ${toolCall.name} is not allowed for this bot` }),
-          });
-          continue;
-        }
+      const parallelCalls = toolCalls.filter((tc) => tc.name !== RESPOND_TOOL_NAME);
+      const parallelResults = await Promise.all(
+        parallelCalls.map(async (toolCall) => {
+          if (!isToolAllowed(toolCall.name, bot.allowedTools)) {
+            return {
+              toolCall,
+              resultStr: JSON.stringify({ error: `Tool ${toolCall.name} is not allowed for this bot` }),
+            };
+          }
 
-        const args = parseToolArguments(toolCall.arguments);
-        let result: unknown;
+          const args = parseToolArguments(toolCall.arguments);
+          let result: unknown;
+          try {
+            result = await executor(toolCall.name, args, context, runtime);
+          } catch (error) {
+            result = { error: error instanceof Error ? error.message : "Tool execution failed" };
+          }
 
-        try {
-          result = await executor(toolCall.name, args, context, runtime);
-        } catch (error) {
-          result = { error: error instanceof Error ? error.message : "Tool execution failed" };
-        }
+          return {
+            toolCall,
+            resultStr: formatToolResultForLlm(result),
+          };
+        }),
+      );
 
-        const resultStr = formatToolResultForLlm(result);
+      for (const { toolCall, resultStr } of parallelResults) {
         messages.push({
           role: "tool",
           tool_call_id: toolCall.id,
           content: resultStr,
-        });
-
-        await createMessage(runtime.repoConfig, bot.ownerId, {
-          botId: bot.id,
-          role: "tool",
-          content: resultStr,
-          toolCallId: toolCall.id,
         });
       }
     }
@@ -635,6 +640,14 @@ async function executeInvokeBot(
 
   if (!botId || !message) {
     return { error: "botId와 message는 필수입니다." };
+  }
+
+  if (runtime.allowNestedAgentRuns === false) {
+    return {
+      error:
+        "동기 채팅에서는 다른 봇(invoke_bot)을 실행할 수 없습니다. 이 봇의 도구(resolve_company, search_dart_filings 등)를 직접 사용하세요.",
+      code: "nested_agent_blocked",
+    };
   }
 
   if (context.depth >= MAX_RECURSION_DEPTH) {

@@ -42,7 +42,10 @@ export async function POST(request: Request) {
   try {
     let runtimeConfig: AgentRuntimeConfig;
     try {
-      runtimeConfig = createAgentRuntimeConfig();
+      runtimeConfig = {
+        ...createAgentRuntimeConfig(),
+        allowNestedAgentRuns: false,
+      };
     } catch (error) {
       if (error instanceof LLMProviderError && error.code === "config_error") {
         return jsonResponse({ error: "LLM 서비스가 설정되지 않았습니다." }, 503);

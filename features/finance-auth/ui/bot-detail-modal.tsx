@@ -22,15 +22,19 @@ export function BotDetailModal({
   bot,
   onClose,
   onUpdated,
+  onDeleted,
 }: {
   bot: Bot | null;
   onClose: () => void;
   onUpdated: () => void;
+  onDeleted?: (botId: string) => void;
 }) {
   const [name, setName] = useState("");
   const [instructions, setInstructions] = useState("");
   const [status, setStatus] = useState<string>("active");
   const [isUpdating, setIsUpdating] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -48,6 +52,30 @@ export function BotDetailModal({
   if (!bot) return null;
 
   const botId = bot.id;
+  const isMainBot = bot.template === "main";
+
+  async function handleDelete() {
+    setIsDeleting(true);
+    setError(null);
+    try {
+      const response = await fetch(`/api/finance/bots/${botId}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      const data = await response.json();
+      if (!response.ok) {
+        setError(data.error || "봇 삭제에 실패했습니다.");
+        return;
+      }
+      onDeleted?.(botId);
+      onClose();
+    } catch {
+      setError("네트워크 오류가 발생했습니다.");
+    } finally {
+      setIsDeleting(false);
+      setConfirmDelete(false);
+    }
+  }
 
   async function handleUpdate() {
     setIsUpdating(true);
@@ -125,9 +153,37 @@ export function BotDetailModal({
           수정: {new Date(bot.updatedAt).toLocaleString("ko-KR")}
         </Text>
         {error && <Alert color="red">{error}</Alert>}
-        <Group justify="flex-end">
-          <Button variant="subtle" onClick={onClose}>취소</Button>
-          <Button onClick={handleUpdate} loading={isUpdating}>저장</Button>
+        {confirmDelete && !isMainBot && (
+          <Alert color="red" title="이 봇을 영구 삭제할까요?">
+            <Text size="sm">대화 기록은 남을 수 있으나 목록에서 제거됩니다.</Text>
+            <Group mt="sm" gap="xs">
+              <Button size="xs" variant="default" onClick={() => setConfirmDelete(false)}>
+                취소
+              </Button>
+              <Button size="xs" color="red" onClick={handleDelete} loading={isDeleting}>
+                삭제
+              </Button>
+            </Group>
+          </Alert>
+        )}
+        <Group justify="space-between">
+          {!isMainBot ? (
+            <Button
+              variant="subtle"
+              color="red"
+              onClick={() => setConfirmDelete(true)}
+              disabled={confirmDelete || isDeleting}
+              data-testid="bot-detail-delete"
+            >
+              봇 삭제
+            </Button>
+          ) : (
+            <span />
+          )}
+          <Group gap="xs">
+            <Button variant="subtle" onClick={onClose}>취소</Button>
+            <Button onClick={handleUpdate} loading={isUpdating}>저장</Button>
+          </Group>
         </Group>
       </Stack>
     </FinanceModal>

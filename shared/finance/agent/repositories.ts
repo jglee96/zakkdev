@@ -8,6 +8,7 @@ import {
 } from "../aws/credentials";
 import {
   DynamoDBDocumentClient,
+  DeleteCommand,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -15,6 +16,7 @@ import {
 } from "@aws-sdk/lib-dynamodb";
 import type { Bot, BotStatus, BotTemplate, CreateBotInput, CreateMessageInput, Message, UpdateBotInput } from "./types";
 import { getDefaultTools, getTemplateDefinition, validateAllowedTools } from "./templates";
+import { buildLlmConversationHistory } from "./conversation-llm";
 
 export class RepositoryError extends Error {
   constructor(
@@ -302,7 +304,8 @@ export async function createMessage(
 export async function getRecentMessages(
   config: RepositoryConfig,
   botId: string,
-  limit = 50
+  limit = 50,
+  ownerId?: string
 ): Promise<Message[]> {
   const result = await config.client.send(
     new QueryCommand({
@@ -319,6 +322,8 @@ export async function getRecentMessages(
   return (result.Items || [])
     .filter((item) => item.entityType === "Message")
     .map(itemToMessage)
+    .filter((msg) => msg.botId === botId)
+    .filter((msg) => (ownerId ? msg.ownerId === ownerId : true))
     .reverse();
 }
 
@@ -342,28 +347,38 @@ function itemToMessage(item: Record<string, unknown>): Message {
 export async function getBotConversationHistory(
   config: RepositoryConfig,
   botId: string,
-  limit = 20
+  limit = 20,
+  ownerId?: string
 ): Promise<Array<{ role: string; content: string | null; tool_calls?: unknown; tool_call_id?: string }>> {
-  const messages = await getRecentMessages(config, botId, limit);
+  const messages = await getRecentMessages(config, botId, limit, ownerId);
+  return buildLlmConversationHistory(messages, botId) as Array<{
+    role: string;
+    content: string | null;
+    tool_calls?: unknown;
+    tool_call_id?: string;
+  }>;
+}
 
-  return messages.map((msg) => {
-    const base: { role: string; content: string | null; tool_calls?: unknown; tool_call_id?: string } = {
-      role: msg.role,
-      content: msg.content,
-    };
+export async function deleteBot(
+  config: RepositoryConfig,
+  ownerId: string,
+  botId: string
+): Promise<void> {
+  const existing = await getBot(config, ownerId, botId);
+  if (!existing) {
+    throw new RepositoryError("Bot not found", "not_found");
+  }
+  if (existing.template === "main") {
+    throw new RepositoryError("Main bot cannot be deleted", "validation");
+  }
 
-    if (msg.toolCalls && msg.toolCalls.length > 0) {
-      base.tool_calls = msg.toolCalls.map((tc) => ({
-        id: tc.id,
-        type: "function",
-        function: { name: tc.name, arguments: tc.arguments },
-      }));
-    }
-
-    if (msg.toolCallId) {
-      base.tool_call_id = msg.toolCallId;
-    }
-
-    return base;
-  });
+  await config.client.send(
+    new DeleteCommand({
+      TableName: config.tableName,
+      Key: {
+        pk: getBotPK(ownerId),
+        sk: getBotSK(botId),
+      },
+    })
+  );
 }

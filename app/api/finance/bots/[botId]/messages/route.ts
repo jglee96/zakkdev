@@ -29,8 +29,10 @@ export async function GET(request: Request, { params }: Params) {
       return jsonResponse({ messages: [] });
     }
 
-    const stored = await getRecentMessages(repoConfig, bot.id, limit);
-    const messages = stored.map((msg) => toFinanceMessage(msg, botId));
+    const stored = await getRecentMessages(repoConfig, bot.id, limit, auth.session.ownerId);
+    const messages = stored
+      .filter((msg) => msg.role !== "tool")
+      .map((msg) => toFinanceMessage(msg, botId));
 
     return jsonResponse({ messages });
   } catch (error) {

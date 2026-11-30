@@ -65,7 +65,9 @@ export function ChatPanel({ onOpenCreateBot }: { onOpenCreateBot: () => void }) 
   const activeBotId = selectedBotId || MAIN_BOT_ID;
   const messagesLoading =
     messagesLoadingBotId === activeBotId && !messagesLoadedBotIds[activeBotId];
-  const botMessages = messages.filter((m) => m.botId === activeBotId);
+  const botMessages = messages.filter(
+    (m) => m.botId === activeBotId && m.role !== "tool",
+  );
   const display = getActiveBotDisplayMeta(bots, selectedBotId);
 
   const specialistCount = bots.filter((b) => b.id !== MAIN_BOT_ID && b.template !== "main").length;

@@ -61,6 +61,7 @@ export {
   getBot,
   listBots,
   updateBot,
+  deleteBot,
   createMessage,
   getRecentMessages,
   getBotConversationHistory,
