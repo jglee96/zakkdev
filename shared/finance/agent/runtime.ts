@@ -2,7 +2,11 @@ import "server-only";
 import { randomUUID } from "node:crypto";
 import type { ChatCompletionMessageParam } from "openai/resources/chat/completions";
 import type { Bot, AgentRunContext, AgentRunResult, CreateBotInput, UpdateBotInput, BotTemplate } from "./types";
-import { MAX_RECURSION_DEPTH, SYNC_DEADLINE_MS, SYNC_CALL_TIMEOUT_MS } from "./types";
+import {
+  MAX_RECURSION_DEPTH,
+  SYNC_DEADLINE_MS,
+  SYNC_LLM_TIMEOUT_USER_MESSAGE,
+} from "./types";
 import { callLLM, createLLMClient, createLLMConfig, LLMProviderError, type LLMConfig, type LLMCallOptions, type LLMResponse } from "./llm-provider";
 import { getToolsForBot, parseToolArguments, isToolAllowed } from "./tool-registry";
 import { getTemplateDefinition, isValidTemplate } from "./templates";
@@ -27,6 +31,9 @@ import {
   recordAgentStep,
   recordAgentCall,
 } from "./usage-tracker";
+import { resolveSyncCallTimeoutMs } from "./sync-timeouts";
+import { formatToolResultForLlm } from "./tool-result-payload";
+import { logFinanceLlmCall } from "./llm-call-log";
 import type OpenAI from "openai";
 
 export type AgentRuntimeConfig = {
@@ -43,6 +50,59 @@ function trackLlmResponse(tracker: UsageTracker, response: LLMResponse): UsageTr
     response.usage.outputTokens,
     response.usage.reportedCostUsd ?? 0,
   );
+}
+
+type SyncLlmCallMeta = {
+  runId: string;
+  ownerId: string;
+  botId: string;
+  phase: "agent" | "finalize" | "repair";
+};
+
+async function callSyncLlm(
+  runtime: AgentRuntimeConfig,
+  meta: SyncLlmCallMeta,
+  deadlineAt: number,
+  options: LLMCallOptions,
+): Promise<LLMResponse> {
+  const started = Date.now();
+  const timeoutMs = resolveSyncCallTimeoutMs(runtime.llmConfig.timeoutMs, deadlineAt, started);
+  if (timeoutMs <= 0) {
+    throw new LLMProviderError("Insufficient time for LLM call", "timeout");
+  }
+
+  try {
+    const response = await runtime.callLLMFn(
+      runtime.llmClient,
+      { ...runtime.llmConfig, timeoutMs },
+      options,
+    );
+    logFinanceLlmCall({
+      runId: meta.runId,
+      ownerId: meta.ownerId,
+      botId: meta.botId,
+      model: response.model || runtime.llmConfig.model,
+      phase: meta.phase,
+      latencyMs: Date.now() - started,
+      inputTokens: response.usage.inputTokens,
+      outputTokens: response.usage.outputTokens,
+      outcome: "ok",
+    });
+    return response;
+  } catch (error) {
+    const outcome =
+      error instanceof LLMProviderError && error.code === "timeout" ? "timeout" : "error";
+    logFinanceLlmCall({
+      runId: meta.runId,
+      ownerId: meta.ownerId,
+      botId: meta.botId,
+      model: runtime.llmConfig.model,
+      phase: meta.phase,
+      latencyMs: Date.now() - started,
+      outcome,
+    });
+    throw error;
+  }
 }
 
 export type ToolExecutor = (
@@ -156,22 +216,22 @@ export async function runAgent(
 
       let response: LLMResponse;
       try {
-        const timeoutMs = Math.min(SYNC_CALL_TIMEOUT_MS, deadlineAt - now - 1000);
-        if (timeoutMs <= 0) {
-          throw new LLMProviderError("Insufficient time for LLM call", "timeout");
-        }
-
-        response = await runtime.callLLMFn(runtime.llmClient, { ...runtime.llmConfig, timeoutMs }, {
-          messages,
-          tools: tools.length > 0 ? tools : undefined,
-        });
+        response = await callSyncLlm(
+          runtime,
+          { runId, ownerId: bot.ownerId, botId: bot.id, phase: "agent" },
+          deadlineAt,
+          {
+            messages,
+            tools: tools.length > 0 ? tools : undefined,
+          },
+        );
       } catch (error) {
         if (error instanceof LLMProviderError && error.code === "timeout") {
           return {
             runId,
             botId: bot.id,
             status: "timeout",
-            error: "LLM call timed out",
+            error: SYNC_LLM_TIMEOUT_USER_MESSAGE,
             usage: { steps: tracker.usage.steps, calls: tracker.usage.calls, inputTokens: totalInputTokens, outputTokens: totalOutputTokens, costUsd: tracker.usage.costUsd },
             durationMs: Date.now() - startedAt,
           };
@@ -194,12 +254,58 @@ export async function runAgent(
       });
 
       if (response.toolCalls.length === 0) {
-        const timeoutMs = Math.min(SYNC_CALL_TIMEOUT_MS, deadlineAt - Date.now() - 1000);
-        const finalized = await finalizeAssistantResponse({
-          client: runtime.llmClient,
-          llmConfig: { ...runtime.llmConfig, timeoutMs: Math.max(1000, timeoutMs) },
-          sourceRegistry,
-          draftMarkdown: response.content || "",
+        const finalizeTimeoutMs = resolveSyncCallTimeoutMs(
+          runtime.llmConfig.timeoutMs,
+          deadlineAt,
+          Date.now(),
+        );
+        const finalizeStarted = Date.now();
+        let finalized;
+        try {
+          finalized = await finalizeAssistantResponse({
+            client: runtime.llmClient,
+            llmConfig: { ...runtime.llmConfig, timeoutMs: Math.max(1000, finalizeTimeoutMs) },
+            sourceRegistry,
+            draftMarkdown: response.content || "",
+          });
+        } catch (error) {
+          if (error instanceof LLMProviderError && error.code === "timeout") {
+            logFinanceLlmCall({
+              runId,
+              ownerId: bot.ownerId,
+              botId: bot.id,
+              model: runtime.llmConfig.model,
+              phase: "finalize",
+              latencyMs: Date.now() - finalizeStarted,
+              outcome: "timeout",
+            });
+            return {
+              runId,
+              botId: bot.id,
+              status: "timeout",
+              error: SYNC_LLM_TIMEOUT_USER_MESSAGE,
+              usage: {
+                steps: tracker.usage.steps,
+                calls: tracker.usage.calls,
+                inputTokens: totalInputTokens,
+                outputTokens: totalOutputTokens,
+                costUsd: tracker.usage.costUsd,
+              },
+              durationMs: Date.now() - startedAt,
+            };
+          }
+          throw error;
+        }
+        logFinanceLlmCall({
+          runId,
+          ownerId: bot.ownerId,
+          botId: bot.id,
+          model: runtime.llmConfig.model,
+          phase: finalized.repairAttempted ? "repair" : "finalize",
+          latencyMs: Date.now() - finalizeStarted,
+          inputTokens: finalized.repairUsage?.inputTokens,
+          outputTokens: finalized.repairUsage?.outputTokens,
+          outcome: "ok",
         });
         if (finalized.repairAttempted && finalized.repairUsage) {
           tracker = recordAgentCall(
@@ -236,12 +342,28 @@ export async function runAgent(
           const args = parseToolArguments(toolCall.arguments);
           let finalMessage = await finalizeFromRespondTool(args, sourceRegistry);
           if (!finalMessage) {
-            const repairTimeoutMs = Math.min(SYNC_CALL_TIMEOUT_MS, deadlineAt - Date.now() - 1000);
+            const repairTimeoutMs = resolveSyncCallTimeoutMs(
+              runtime.llmConfig.timeoutMs,
+              deadlineAt,
+              Date.now(),
+            );
+            const repairStarted = Date.now();
             const finalized = await finalizeAssistantResponse({
               client: runtime.llmClient,
               llmConfig: { ...runtime.llmConfig, timeoutMs: Math.max(1000, repairTimeoutMs) },
               sourceRegistry,
               draftMarkdown: JSON.stringify(args),
+            });
+            logFinanceLlmCall({
+              runId,
+              ownerId: bot.ownerId,
+              botId: bot.id,
+              model: runtime.llmConfig.model,
+              phase: "repair",
+              latencyMs: Date.now() - repairStarted,
+              inputTokens: finalized.repairUsage?.inputTokens,
+              outputTokens: finalized.repairUsage?.outputTokens,
+              outcome: "ok",
             });
             if (finalized.repairAttempted && finalized.repairUsage) {
               tracker = recordAgentCall(
@@ -286,7 +408,7 @@ export async function runAgent(
           result = { error: error instanceof Error ? error.message : "Tool execution failed" };
         }
 
-        const resultStr = JSON.stringify(result);
+        const resultStr = formatToolResultForLlm(result);
         messages.push({
           role: "tool",
           tool_call_id: toolCall.id,
@@ -642,6 +764,7 @@ export async function runAgentForWorker(
       step += 1;
 
       let response: LLMResponse;
+      const workerCallStarted = Date.now();
       try {
         const timeoutMs = Math.min(WORKER_CALL_TIMEOUT_MS, timeRemaining - 5000);
         if (timeoutMs <= 0) {
@@ -652,7 +775,29 @@ export async function runAgentForWorker(
           messages,
           tools: tools.length > 0 ? tools : undefined,
         });
+        logFinanceLlmCall({
+          runId,
+          ownerId: bot.ownerId,
+          botId: bot.id,
+          model: response.model || runtime.llmConfig.model,
+          phase: "agent",
+          latencyMs: Date.now() - workerCallStarted,
+          inputTokens: response.usage.inputTokens,
+          outputTokens: response.usage.outputTokens,
+          outcome: "ok",
+        });
       } catch (error) {
+        if (error instanceof LLMProviderError && error.code === "timeout") {
+          logFinanceLlmCall({
+            runId,
+            ownerId: bot.ownerId,
+            botId: bot.id,
+            model: runtime.llmConfig.model,
+            phase: "agent",
+            latencyMs: Date.now() - workerCallStarted,
+            outcome: "timeout",
+          });
+        }
         if (error instanceof LLMProviderError && error.code === "timeout") {
           const checkpointData = {
             stepIndex: step,
@@ -662,7 +807,7 @@ export async function runAgentForWorker(
             runId,
             botId: bot.id,
             status: "timeout",
-            error: "LLM call timed out",
+            error: SYNC_LLM_TIMEOUT_USER_MESSAGE,
             usage: { steps: tracker.usage.steps, calls: tracker.usage.calls, inputTokens: totalInputTokens, outputTokens: totalOutputTokens, costUsd: tracker.usage.costUsd },
             durationMs: Date.now() - startedAt,
             checkpoint: checkpointData,
@@ -776,7 +921,7 @@ export async function runAgentForWorker(
           result = { error: error instanceof Error ? error.message : "Tool execution failed" };
         }
 
-        const resultStr = JSON.stringify(result);
+        const resultStr = formatToolResultForLlm(result);
         messages.push({
           role: "tool",
           tool_call_id: toolCall.id,

@@ -79,6 +79,9 @@ test("finance auth modules use server-only directive", () => {
     "shared/finance/cost/config.ts",
     "shared/finance/cost/budget.ts",
     "shared/finance/agent/usage-tracker.ts",
+    "shared/finance/agent/sync-timeouts.ts",
+    "shared/finance/agent/tool-result-payload.ts",
+    "shared/finance/agent/llm-call-log.ts",
   ];
   const projectRoot = join(__dirname, "../..");
 

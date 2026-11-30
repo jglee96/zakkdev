@@ -1,5 +1,6 @@
 import "server-only";
 import OpenAI from "openai";
+import { SYNC_CALL_TIMEOUT_MS } from "./types";
 import type { ChatCompletionMessageParam, ChatCompletionTool } from "openai/resources/chat/completions";
 
 export type LLMConfig = {
@@ -52,7 +53,9 @@ export function createLLMConfig(env: Partial<NodeJS.ProcessEnv> = process.env): 
 
   const baseURL = env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1";
   const model = env.FINANCE_MODEL || "anthropic/claude-haiku-5.5";
-  const timeoutMs = Number(env.FINANCE_LLM_TIMEOUT_MS) || 20000;
+  const envTimeout = Number(env.FINANCE_LLM_TIMEOUT_MS);
+  const timeoutMs =
+    Number.isFinite(envTimeout) && envTimeout > 0 ? envTimeout : SYNC_CALL_TIMEOUT_MS;
 
   return {
     apiKey,

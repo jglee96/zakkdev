@@ -12,7 +12,7 @@ import {
 import { MAIN_BOT_ID } from "@/shared/finance/constants";
 
 export const runtime = "nodejs";
-export const maxDuration = 60;
+export const maxDuration = 120;
 
 type ChatBody = {
   botId?: string;

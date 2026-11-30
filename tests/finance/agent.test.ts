@@ -171,8 +171,13 @@ test("mock LLM client returns configured responses", async () => {
 
 test("agent constants are properly configured", () => {
   assert.equal(MAX_RECURSION_DEPTH, 3);
-  assert.equal(SYNC_DEADLINE_MS, 50000);
-  assert.equal(SYNC_CALL_TIMEOUT_MS, 20000);
+  assert.equal(SYNC_DEADLINE_MS, 110_000);
+  assert.equal(SYNC_CALL_TIMEOUT_MS, 45_000);
+});
+
+test("createLLMConfig defaults timeout to SYNC_CALL_TIMEOUT_MS", () => {
+  const config = createLLMConfig({ OPENROUTER_API_KEY: "test-key" });
+  assert.equal(config.timeoutMs, SYNC_CALL_TIMEOUT_MS);
 });
 
 test("main bot tools include required management tools", () => {
