@@ -130,15 +130,49 @@ export const TOOL_DEFINITIONS: Record<string, ToolDefinition> = {
     requiresAuth: true,
     mutates: false,
   },
-  search_dart_filings: {
-    name: "search_dart_filings",
-    description: "OpenDART에서 공시를 검색합니다.",
+  resolve_company: {
+    name: "resolve_company",
+    description:
+      "상장 기업명·6자리 종목코드·8자리 DART corp_code를 OpenDART corpCode.xml 기준으로 해석합니다. 공시/재무 조회 전에 사용할 수 있습니다.",
     parameters: {
       type: "object",
       properties: {
         corpName: {
           type: "string",
-          description: "기업명 또는 종목코드",
+          description: "기업명 (예: 현대로템)",
+        },
+        stockCode: {
+          type: "string",
+          description: "6자리 KRX 종목코드 (예: 064350)",
+        },
+        corpCode: {
+          type: "string",
+          description: "8자리 OpenDART corp_code",
+        },
+      },
+      additionalProperties: false,
+    },
+    requiresAuth: true,
+    mutates: false,
+  },
+  search_dart_filings: {
+    name: "search_dart_filings",
+    description:
+      "OpenDART에서 특정 상장사의 공시 목록을 검색합니다. corpName, stockCode(6자리), corpCode(8자리) 중 하나로 회사를 지정하세요.",
+    parameters: {
+      type: "object",
+      properties: {
+        corpName: {
+          type: "string",
+          description: "기업명 (예: 현대로템)",
+        },
+        stockCode: {
+          type: "string",
+          description: "6자리 KRX 종목코드 (예: 064350)",
+        },
+        corpCode: {
+          type: "string",
+          description: "8자리 OpenDART corp_code (종목코드 6자리를 넣지 마세요)",
         },
         startDate: {
           type: "string",
@@ -153,7 +187,6 @@ export const TOOL_DEFINITIONS: Record<string, ToolDefinition> = {
           description: "공시 유형 필터 (선택)",
         },
       },
-      required: ["corpName"],
       additionalProperties: false,
     },
     requiresAuth: true,
@@ -178,13 +211,22 @@ export const TOOL_DEFINITIONS: Record<string, ToolDefinition> = {
   },
   get_financials: {
     name: "get_financials",
-    description: "기업의 재무제표를 조회합니다.",
+    description:
+      "기업의 재무제표를 조회합니다. corpName, stockCode(6자리), corpCode(8자리) 중 하나로 회사를 지정할 수 있습니다.",
     parameters: {
       type: "object",
       properties: {
+        corpName: {
+          type: "string",
+          description: "기업명",
+        },
+        stockCode: {
+          type: "string",
+          description: "6자리 KRX 종목코드",
+        },
         corpCode: {
           type: "string",
-          description: "기업 고유번호",
+          description: "8자리 OpenDART corp_code",
         },
         year: {
           type: "string",
@@ -196,7 +238,7 @@ export const TOOL_DEFINITIONS: Record<string, ToolDefinition> = {
           description: "보고서 코드: 11013(1분기), 11012(반기), 11014(3분기), 11011(사업보고서)",
         },
       },
-      required: ["corpCode", "year", "reportCode"],
+      required: ["year", "reportCode"],
       additionalProperties: false,
     },
     requiresAuth: true,

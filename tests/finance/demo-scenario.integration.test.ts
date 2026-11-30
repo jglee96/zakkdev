@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
 import { before, after, test } from "node:test";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import { CreateTableCommand, DeleteTableCommand, DynamoDBClient } from "@aws-sdk/client-dynamodb";
 import { DynamoDBDocumentClient } from "@aws-sdk/lib-dynamodb";
@@ -81,7 +84,9 @@ before(async () => {
   repoConfig = { tableName: dataTableName, client: dynamoClient };
   thesisConfig = { tableName: dataTableName, client: dynamoClient };
 
-  const mockDartClient = createMockOpenDartClient(createTestFixtures());
+  const fixtureDir = dirname(fileURLToPath(import.meta.url));
+  const corpCodeXml = readFileSync(join(fixtureDir, "fixtures/opendart-corp-codes.xml"), "utf8");
+  const mockDartClient = createMockOpenDartClient({ ...createTestFixtures(), corpCodeXml });
   setMockDartClient(mockDartClient);
 });
 

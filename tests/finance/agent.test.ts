@@ -188,6 +188,7 @@ test("main bot tools include required management tools", () => {
 });
 
 test("kr-stock tools include DART and thesis tools", () => {
+  assert.ok(KR_STOCK_TOOLS.includes("resolve_company"));
   assert.ok(KR_STOCK_TOOLS.includes("search_dart_filings"));
   assert.ok(KR_STOCK_TOOLS.includes("get_financials"));
   assert.ok(KR_STOCK_TOOLS.includes("find_relevant_theses"));

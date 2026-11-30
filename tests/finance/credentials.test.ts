@@ -82,6 +82,7 @@ test("finance auth modules use server-only directive", () => {
     "shared/finance/agent/sync-timeouts.ts",
     "shared/finance/agent/tool-result-payload.ts",
     "shared/finance/agent/llm-call-log.ts",
+    "shared/finance/data/opendart-corp-registry.ts",
   ];
   const projectRoot = join(__dirname, "../..");
 

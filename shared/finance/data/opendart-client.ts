@@ -9,6 +9,11 @@ import {
   isCorrection,
   extractPriorReceiptNo,
 } from "./types";
+import {
+  type CorpResolveResult,
+  parseCorpCodeXml,
+  resolveCompanyInRegistry,
+} from "./opendart-corp-registry";
 
 export type OpenDartConfig = {
   readonly apiKey: string;
@@ -89,12 +94,16 @@ export async function searchFilings(
   params: SearchFilingsParams,
   now = Date.now()
 ): Promise<Filing[]> {
+  if (!params.corpCode || !/^\d{8}$/.test(params.corpCode)) {
+    throw new OpenDartError(
+      "corp_code(8자리)가 없으면 list.json이 전체 공시 목록을 반환합니다. 회사 식별 후 조회하세요.",
+      "api_error"
+    );
+  }
+
   const url = new URL(`${config.baseUrl}/list.json`);
   url.searchParams.set("crtfc_key", config.apiKey);
-
-  if (params.corpCode) {
-    url.searchParams.set("corp_code", params.corpCode);
-  }
+  url.searchParams.set("corp_code", params.corpCode);
   if (params.startDate) {
     url.searchParams.set("bgn_de", params.startDate.replace(/-/g, ""));
   }
@@ -170,28 +179,18 @@ export async function searchFilings(
 }
 
 export async function getFilingDetail(
-  config: OpenDartConfig,
-  receiptNo: string,
-  now = Date.now()
+  _config: OpenDartConfig,
+  _receiptNo: string,
+  _now = Date.now()
 ): Promise<FilingDetail | null> {
-  const filings = await searchFilings(config, {}, now);
-  const filing = filings.find((f) => f.receiptNo === receiptNo);
-
-  if (!filing) {
-    return null;
-  }
-
-  return {
-    ...filing,
-    content: undefined,
-    fetchedAt: now,
-  };
+  return null;
 }
 
 export type FinancialsParams = {
   corpCode: string;
   year: string;
   reportCode: "11013" | "11012" | "11014" | "11011";
+  corpName?: string;
 };
 
 export type OpenDartFinancialsResponse = {
@@ -268,7 +267,7 @@ export async function getFinancials(
 
     return {
       corpCode: params.corpCode,
-      corpName: data.list[0]?.corp_code || params.corpCode,
+      corpName: params.corpName?.trim() || params.corpCode,
       year: params.year,
       reportCode: params.reportCode,
       items,
@@ -291,19 +290,34 @@ export type MockOpenDartClient = {
   searchFilings: (params: SearchFilingsParams) => Promise<Filing[]>;
   getFilingDetail: (receiptNo: string) => Promise<FilingDetail | null>;
   getFinancials: (params: FinancialsParams) => Promise<Financials | null>;
+  resolveCompany?: (query: {
+    corpName?: string;
+    corpCode?: string;
+    stockCode?: string;
+  }) => Promise<CorpResolveResult>;
 };
 
 export function createMockOpenDartClient(fixtures: {
   filings?: Filing[];
   filingDetails?: Record<string, FilingDetail>;
   financials?: Record<string, Financials>;
+  corpCodeXml?: string;
 }): MockOpenDartClient {
+  let resolveCompany: MockOpenDartClient["resolveCompany"];
+  if (fixtures.corpCodeXml) {
+    const registry = parseCorpCodeXml(fixtures.corpCodeXml, true);
+    resolveCompany = async (query) => resolveCompanyInRegistry(registry, query);
+  }
+
   return {
+    resolveCompany,
     async searchFilings(params) {
       let results = fixtures.filings || [];
 
       if (params.corpCode) {
         results = results.filter((f) => f.corpCode === params.corpCode);
+      } else {
+        throw new OpenDartError("Mock searchFilings requires corp_code", "api_error");
       }
       if (params.corpName) {
         results = results.filter((f) =>

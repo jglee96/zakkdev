@@ -31,6 +31,20 @@ export {
 } from "./opendart-client";
 
 export {
+  type DartCorpEntry,
+  type DartCorpRegistry,
+  type CorpResolveResult,
+  normalizeCorpName,
+  isDartCorpCode,
+  isKrxStockCode,
+  parseCorpCodeXml,
+  fetchCorpRegistry,
+  resolveCompanyInRegistry,
+  resolveDartCompany,
+  clearCorpRegistryCache,
+} from "./opendart-corp-registry";
+
+export {
   type ThesisRepositoryConfig,
   ThesisRepositoryError,
   createThesis,

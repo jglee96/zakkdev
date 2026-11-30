@@ -507,6 +507,7 @@ function createDefaultToolExecutor(): ToolExecutor {
         return executeInvokeBot(args, context, runtime);
       case "list_reports":
         return { reports: [], message: "보고서 기능은 P3에서 구현됩니다." };
+      case "resolve_company":
       case "search_dart_filings":
       case "get_filing_detail":
       case "get_financials":

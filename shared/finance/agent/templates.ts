@@ -23,6 +23,7 @@ export const MAIN_BOT_TOOLS = [
 ] as const;
 
 export const KR_STOCK_TOOLS = [
+  "resolve_company",
   "search_dart_filings",
   "get_filing_detail",
   "get_financials",
