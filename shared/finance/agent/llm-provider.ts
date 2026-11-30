@@ -6,7 +6,6 @@ export type LLMConfig = {
   readonly apiKey: string;
   readonly baseURL: string;
   readonly model: string;
-  readonly fallbackModel?: string;
   readonly maxRetries: number;
   readonly timeoutMs: number;
 };
@@ -29,6 +28,8 @@ export type LLMResponse = {
   usage: {
     inputTokens: number;
     outputTokens: number;
+    /** Provider-reported spend when available (informational only). */
+    reportedCostUsd?: number;
   };
   model: string;
 };
@@ -50,15 +51,13 @@ export function createLLMConfig(env: Partial<NodeJS.ProcessEnv> = process.env): 
   }
 
   const baseURL = env.OPENROUTER_BASE_URL || "https://openrouter.ai/api/v1";
-  const model = env.FINANCE_MODEL || "anthropic/claude-3-haiku";
-  const fallbackModel = env.FINANCE_FALLBACK_MODEL;
+  const model = env.FINANCE_MODEL || "anthropic/claude-haiku-5.5";
   const timeoutMs = Number(env.FINANCE_LLM_TIMEOUT_MS) || 20000;
 
   return {
     apiKey,
     baseURL,
     model,
-    fallbackModel,
     maxRetries: 0,
     timeoutMs,
   };
@@ -113,12 +112,25 @@ export async function callLLM(
         arguments: tc.function.arguments,
       }));
 
+    const usageRaw = completion.usage as Record<string, unknown> | undefined;
+    let reportedCostUsd = 0;
+    if (usageRaw) {
+      for (const key of ["total_cost", "cost"]) {
+        const value = usageRaw[key];
+        if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+          reportedCostUsd = value;
+          break;
+        }
+      }
+    }
+
     return {
       content: message.content,
       toolCalls,
       usage: {
         inputTokens: completion.usage?.prompt_tokens || 0,
         outputTokens: completion.usage?.completion_tokens || 0,
+        reportedCostUsd: reportedCostUsd > 0 ? reportedCostUsd : undefined,
       },
       model: completion.model || config.model,
     };

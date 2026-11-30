@@ -78,7 +78,7 @@ test("finance auth modules use server-only directive", () => {
     "shared/finance/auth/session.ts",
     "shared/finance/cost/config.ts",
     "shared/finance/cost/budget.ts",
-    "shared/finance/cost/run-tracker.ts",
+    "shared/finance/agent/usage-tracker.ts",
   ];
   const projectRoot = join(__dirname, "../..");
 
@@ -99,7 +99,6 @@ test("environment variable names follow isolation pattern", () => {
     "FINANCE_SESSION_SECRET",
     "FINANCE_APP_ORIGIN",
     "FINANCE_AUTH_TABLE",
-    "FINANCE_BUDGET_TABLE",
     "OPENROUTER_API_KEY",
     "AWS_ACCESS_KEY_ID",
     "AWS_SECRET_ACCESS_KEY",

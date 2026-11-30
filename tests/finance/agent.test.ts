@@ -125,6 +125,7 @@ test("LLM config requires OPENROUTER_API_KEY", () => {
   const config = createLLMConfig({ OPENROUTER_API_KEY: "test-key" });
   assert.equal(config.apiKey, "test-key");
   assert.equal(config.baseURL, "https://openrouter.ai/api/v1");
+  assert.equal(config.model, "anthropic/claude-haiku-5.5");
   assert.equal(config.maxRetries, 0);
 });
 
