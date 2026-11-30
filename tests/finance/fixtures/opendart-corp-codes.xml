@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<result>
+  <list>
+    <corp_code>00126380</corp_code>
+    <corp_name>삼성전자</corp_name>
+    <stock_code>005930</stock_code>
+    <modify_date>20240101</modify_date>
+  </list>
+  <list>
+    <corp_code>00897453</corp_code>
+    <corp_name>현대로템</corp_name>
+    <stock_code>064350</stock_code>
+    <modify_date>20240101</modify_date>
+  </list>
+  <list>
+    <corp_code>00164779</corp_code>
+    <corp_name>SK하이닉스</corp_name>
+    <stock_code>000660</stock_code>
+    <modify_date>20240101</modify_date>
+  </list>
+  <list>
+    <corp_code>01234567</corp_code>
+    <corp_name>모아데이타</corp_name>
+    <stock_code>158430</stock_code>
+    <modify_date>20240101</modify_date>
+  </list>
+  <list>
+    <corp_code>07654321</corp_code>
+    <corp_name>코아스템켐온</corp_name>
+    <stock_code>166780</stock_code>
+    <modify_date>20240101</modify_date>
+  </list>
+  <list>
+    <corp_code>99990001</corp_code>
+    <corp_name>비상장테스트</corp_name>
+    <stock_code> </stock_code>
+    <modify_date>20240101</modify_date>
+  </list>
+</result>
