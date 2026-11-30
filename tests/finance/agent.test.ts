@@ -171,7 +171,7 @@ test("mock LLM client returns configured responses", async () => {
 
 test("agent constants are properly configured", () => {
   assert.equal(MAX_RECURSION_DEPTH, 3);
-  assert.equal(SYNC_DEADLINE_MS, 110_000);
+  assert.equal(SYNC_DEADLINE_MS, 55_000);
   assert.equal(SYNC_CALL_TIMEOUT_MS, 45_000);
 });
 

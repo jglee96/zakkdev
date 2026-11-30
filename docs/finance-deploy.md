@@ -259,6 +259,10 @@ Create secrets **before** or **after** CDK deploy: CDK references secrets by nam
 |----------|--------|
 | `FINANCE_DATA_TABLE` | `FinanceWorker` output `FinanceDataTableName` |
 
+### Chat API duration (Vercel Hobby)
+
+`app/api/finance/chat/route.ts` sets `maxDuration = 60`. On **Vercel Hobby**, Serverless Functions must use **1–60 seconds** unless **Fluid Compute** is enabled on the project (then higher `maxDuration` values are allowed). The agent run deadline (`SYNC_DEADLINE_MS`, currently **55s**) stays under that cap; each LLM call still uses **45s** by default (`SYNC_CALL_TIMEOUT_MS`) or `FINANCE_LLM_TIMEOUT_MS`, bounded by the remaining deadline.
+
 ### Scheduler (production)
 
 | Variable | Source |

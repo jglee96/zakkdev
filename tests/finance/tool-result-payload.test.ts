@@ -44,6 +44,6 @@ test("formatToolResultForLlm leaves small payloads unchanged", () => {
 });
 
 test("sync deadline and default call timeout constants", () => {
-  assert.equal(SYNC_DEADLINE_MS, 110_000);
+  assert.equal(SYNC_DEADLINE_MS, 55_000);
   assert.equal(SYNC_CALL_TIMEOUT_MS, 45_000);
 });
