@@ -6,7 +6,7 @@ import { Architecture, Runtime } from "aws-cdk-lib/aws-lambda";
 import { NodejsFunction } from "aws-cdk-lib/aws-lambda-nodejs";
 import { SqsEventSource } from "aws-cdk-lib/aws-lambda-event-sources";
 import { CfnScheduleGroup } from "aws-cdk-lib/aws-scheduler";
-import { Secret } from "aws-cdk-lib/aws-secretsmanager";
+import { StringParameter } from "aws-cdk-lib/aws-ssm";
 import { Queue, DeadLetterQueue } from "aws-cdk-lib/aws-sqs";
 
 const app = new App();
@@ -89,13 +89,19 @@ const workerRole = new Role(stack, "WorkerRole", {
   ],
 });
 
-const openRouterSecretName =
-  (app.node.tryGetContext("openRouterSecretName") as string | undefined) || "finance/openrouter-api-key";
-const openDartSecretName =
-  (app.node.tryGetContext("openDartSecretName") as string | undefined) || "finance/opendart-api-key";
+// SecureString params encrypted with the AWS-managed aws/ssm key: its key policy already allows
+// decrypt via SSM for this account, so grantRead (ssm:GetParameter*) is enough.
+const openRouterParamName =
+  (app.node.tryGetContext("openRouterParamName") as string | undefined) || "/finance/openrouter-api-key";
+const openDartParamName =
+  (app.node.tryGetContext("openDartParamName") as string | undefined) || "/finance/opendart-api-key";
 
-const openRouterSecret = Secret.fromSecretNameV2(stack, "OpenRouterSecret", openRouterSecretName);
-const openDartSecret = Secret.fromSecretNameV2(stack, "OpenDartSecret", openDartSecretName);
+const openRouterParam = StringParameter.fromSecureStringParameterAttributes(stack, "OpenRouterParam", {
+  parameterName: openRouterParamName,
+});
+const openDartParam = StringParameter.fromSecureStringParameterAttributes(stack, "OpenDartParam", {
+  parameterName: openDartParamName,
+});
 
 const workerPolicy = new Policy(stack, "WorkerPolicy", {
   statements: [
@@ -131,8 +137,8 @@ const workerPolicy = new Policy(stack, "WorkerPolicy", {
 });
 workerPolicy.attachToRole(workerRole);
 
-openRouterSecret.grantRead(workerRole);
-openDartSecret.grantRead(workerRole);
+openRouterParam.grantRead(workerRole);
+openDartParam.grantRead(workerRole);
 
 const budgetTableArn = app.node.tryGetContext("budgetTableArn");
 if (typeof budgetTableArn === "string" && budgetTableArn) {
@@ -216,8 +222,8 @@ const workerFunction = new NodejsFunction(stack, "WorkerFunction", {
     : {}),
   environment: {
     FINANCE_DATA_TABLE: financeDataTable.tableName,
-    OPENROUTER_SECRET_ARN: openRouterSecret.secretArn,
-    OPENDART_SECRET_ARN: openDartSecret.secretArn,
+    OPENROUTER_PARAM_NAME: openRouterParam.parameterName,
+    OPENDART_PARAM_NAME: openDartParam.parameterName,
     NODE_OPTIONS: "--enable-source-maps",
   },
   bundling: {

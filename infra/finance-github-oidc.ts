@@ -45,8 +45,6 @@ const deployPolicy = new PolicyDocument({
         "lambda:*",
         "sqs:*",
         "scheduler:*",
-        "secretsmanager:GetSecretValue",
-        "secretsmanager:DescribeSecret",
         "logs:*",
         "events:*",
         "ssm:GetParameter",
