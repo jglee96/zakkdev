@@ -1,6 +1,6 @@
 # Finance deploy guide (AWS + Vercel)
 
-Code-only reference for deploying finance auth, data, scheduled routines, and the SQS worker. **Do not commit credentials.** Run deploy commands with an operator AWS profile; store secrets in AWS Secrets Manager and Vercel env UI.
+Code-only reference for deploying finance auth, data, scheduled routines, and the SQS worker. **Do not commit credentials.** Run deploy commands with an operator AWS profile; store secrets in SSM Parameter Store (SecureString) and Vercel env UI.
 
 ## Architecture
 
@@ -131,112 +131,60 @@ If an **older** deploy left orphaned queues with fixed names (`finance-worker-qu
 
 After a failed `FinanceWorker` create, RETAIN may leave orphan resources. Delete the failed stack in CloudFormation, remove any orphaned SQS queues (or retained queues from a previous attempt), then deploy again.
 
-## 3. Secrets (AWS Secrets Manager)
+## 3. Secrets (SSM Parameter Store)
 
-The **worker Lambda** does not store API keys in plain environment variables. CDK (`infra/finance-worker.ts`) imports existing secrets by **name** and passes their ARNs to the function as `OPENROUTER_SECRET_ARN` and `OPENDART_SECRET_ARN`. At cold start, `infra/lambda/finance-worker/load-runtime-secrets.ts` fetches each secret and sets `OPENROUTER_API_KEY` / `OPENDART_API_KEY` in `process.env`.
+The **worker Lambda** does not store API keys in plain environment variables. CDK (`infra/finance-worker.ts`) passes **SecureString parameter names** to the function as `OPENROUTER_PARAM_NAME` and `OPENDART_PARAM_NAME` and grants `ssm:GetParameter` on them. At cold start, `infra/lambda/finance-worker/load-runtime-secrets.ts` reads each parameter (`WithDecryption`) and sets `OPENROUTER_API_KEY` / `OPENDART_API_KEY` in `process.env`.
 
-### Names and JSON shape (must match code)
+Standard-tier SecureString parameters are free (Secrets Manager costs $0.40/secret/month). They use the AWS-managed `aws/ssm` KMS key, whose key policy already allows decrypt through SSM, so no extra KMS permission is needed.
 
-| Secret name (CDK default) | Lambda env (ARN) | After load |
-|---------------------------|------------------|------------|
-| `finance/openrouter-api-key` | `OPENROUTER_SECRET_ARN` | `OPENROUTER_API_KEY` |
-| `finance/opendart-api-key` | `OPENDART_SECRET_ARN` | `OPENDART_API_KEY` |
+| Parameter (CDK default) | Lambda env | After load |
+|-------------------------|------------|------------|
+| `/finance/openrouter-api-key` | `OPENROUTER_PARAM_NAME` | `OPENROUTER_API_KEY` |
+| `/finance/opendart-api-key` | `OPENDART_PARAM_NAME` | `OPENDART_API_KEY` |
 
-- **Secret name** — Defaults above unless you deploy with `-c openRouterSecretName=...` or `-c openDartSecretName=...` (same strings you use in `create-secret --name`).
-- **Secret value** — Prefer JSON with the key **`apiKey`** (lowercase). The loader also accepts `API_KEY` or `key`, or a **plain string** (entire secret body is the key). Example:
+- **Name** — Override with `-c openRouterParamName=...` / `-c openDartParamName=...`.
+- **Value** — The raw API key (plain string, no JSON).
+- Same region as the worker stack (`AWS_REGION`, e.g. `ap-northeast-2`). The parameters must exist before the worker cold-starts.
 
-```json
-{"apiKey":"YOUR_KEY_HERE"}
-```
+**Vercel chat** does not read SSM for these keys. Set **`OPENROUTER_API_KEY`** and **`OPENDART_API_KEY`** in the Vercel project (mark both **Sensitive**). **Local dev** uses the same variable names in **`.env.local`** (covered by `.gitignore` via `.env*.local` — never commit keys).
 
-Use the same region as the worker stack (`AWS_REGION`, e.g. `ap-northeast-2`).
+### Create or rotate (CLI)
 
-**Vercel chat** does not read Secrets Manager for these keys. Set **`OPENROUTER_API_KEY`** and **`OPENDART_API_KEY`** in the Vercel project (mark both **Sensitive**). **Local dev** uses the same variable names in **`.env.local`** (covered by `.gitignore` via `.env*.local` — never commit keys).
-
-### 3a. AWS CLI
-
-Set region once (matches deploy):
+Typing the key at a hidden prompt keeps it out of shell history:
 
 ```bash
 export AWS_REGION=ap-northeast-2
+
+read -s -p "OpenRouter API key: " KEY; echo
+aws ssm put-parameter --region "$AWS_REGION" --name /finance/openrouter-api-key \
+  --type SecureString --overwrite --value "$KEY"
+unset KEY
+
+read -s -p "OpenDART API key: " KEY; echo
+aws ssm put-parameter --region "$AWS_REGION" --name /finance/opendart-api-key \
+  --type SecureString --overwrite --value "$KEY"
+unset KEY
 ```
 
-**Option A — prompt for key (avoids shell history)**
+Verify without printing the value:
 
 ```bash
-read -s -p "OpenRouter API key: " OPENROUTER_KEY; echo
-aws secretsmanager create-secret \
-  --region "$AWS_REGION" \
-  --name finance/openrouter-api-key \
-  --description "OpenRouter API key for finance worker Lambda" \
-  --secret-string "$(printf '{"apiKey":"%s"}' "$OPENROUTER_KEY")"
-unset OPENROUTER_KEY
-
-read -s -p "OpenDART API key: " OPENDART_KEY; echo
-aws secretsmanager create-secret \
-  --region "$AWS_REGION" \
-  --name finance/opendart-api-key \
-  --description "OpenDART API key for finance worker Lambda" \
-  --secret-string "$(printf '{"apiKey":"%s"}' "$OPENDART_KEY")"
-unset OPENDART_KEY
+aws ssm describe-parameters --region "$AWS_REGION" \
+  --parameter-filters Key=Name,Option=BeginsWith,Values=/finance/ \
+  --query 'Parameters[].[Name,Type,Tier,LastModifiedDate]' --output table
 ```
 
-**Option B — temp file (no key on the command line)**
+Rotation only takes effect on the next Lambda cold start (the key is cached per container).
 
-```bash
-umask 077
-printf '%s' '{"apiKey":"PASTE_KEY_HERE"}' > /tmp/finance-openrouter-secret.json
-aws secretsmanager create-secret \
-  --region "$AWS_REGION" \
-  --name finance/openrouter-api-key \
-  --secret-string file:///tmp/finance-openrouter-secret.json
-shred -u /tmp/finance-openrouter-secret.json 2>/dev/null || rm -f /tmp/finance-openrouter-secret.json
+### Console
 
-# Repeat for OpenDART with finance/opendart-api-key and a separate temp file.
-```
+**Systems Manager → Parameter Store → Create parameter**: name exactly as above, tier **Standard**, type **SecureString**, KMS key `alias/aws/ssm`, value = the API key.
 
-If `create-secret` fails because the name already exists, use **update** (rotation) instead:
-
-```bash
-read -s -p "New OpenRouter API key: " OPENROUTER_KEY; echo
-aws secretsmanager put-secret-value \
-  --region "$AWS_REGION" \
-  --secret-id finance/openrouter-api-key \
-  --secret-string "$(printf '{"apiKey":"%s"}' "$OPENROUTER_KEY")"
-unset OPENROUTER_KEY
-```
-
-**Verify without printing the secret**
-
-```bash
-aws secretsmanager describe-secret \
-  --region "$AWS_REGION" \
-  --secret-id finance/openrouter-api-key \
-  --query '{Name:Name,ARN:ARN,LastChangedDate:LastChangedDate,VersionIdsToStages:VersionIdsToStages}' \
-  --output table
-
-aws secretsmanager describe-secret --region "$AWS_REGION" --secret-id finance/opendart-api-key --output table
-```
-
-Do **not** use `get-secret-value` in shared logs or CI; use `describe-secret` to confirm existence and ARN. After `finance-worker` deploy, confirm stack outputs / Lambda env ARNs match these secrets.
-
-Create secrets **before** or **after** CDK deploy: CDK references secrets by name (`Secret.fromSecretNameV2`); the secrets must exist before the worker can successfully cold-start.
-
-### 3b. AWS Console
-
-1. Open **AWS Secrets Manager** in the same region as the stack.
-2. **Store a new secret** → **Other type of secret**.
-3. **Key/value** — Add one key: `apiKey`, value = your API key (Console builds JSON for you). Alternatively paste **Plaintext** JSON: `{"apiKey":"..."}`.
-4. **Secret name** — Exactly `finance/openrouter-api-key` or `finance/opendart-api-key` (or your CDK context override).
-5. Leave rotation disabled unless you configure rotation separately; routine key rotation is done with **Store a new secret value** on the secret detail page (equivalent to `put-secret-value`).
-6. Repeat for the second provider.
-7. On the secret detail page, copy **ARN** only if you need to cross-check with Lambda configuration; CDK wires ARNs automatically on deploy.
-
-### 3c. Chat vs worker (summary)
+### Chat vs worker (summary)
 
 | Runtime | OpenRouter / OpenDART |
 |---------|------------------------|
-| Worker Lambda | Secrets Manager → `apiKey` JSON → in-memory `OPENROUTER_API_KEY` / `OPENDART_API_KEY` |
+| Worker Lambda | SSM SecureString → in-memory `OPENROUTER_API_KEY` / `OPENDART_API_KEY` |
 | Vercel (chat API) | Project env: `OPENROUTER_API_KEY`, `OPENDART_API_KEY` (**Sensitive**) |
 | Local (`pnpm dev`) | `.env.local` with the same names; file is gitignored |
 
@@ -288,13 +236,13 @@ On **Vercel production** (`VERCEL_ENV=production`), routine mutations **fail wit
 
 ### Chat / worker LLM
 
-See **section 3** for Secrets Manager setup. Vercel chat needs both keys in project env (Sensitive); the worker loads them from ARNs at Lambda cold start.
+See **section 3** for SSM Parameter Store setup. Vercel chat needs both keys in project env (Sensitive); the worker loads them from SSM at Lambda cold start.
 
 | Variable | Where |
 |----------|--------|
 | `OPENROUTER_API_KEY` | Vercel (chat), or `.env.local` locally |
 | `OPENDART_API_KEY` | Vercel (chat), or `.env.local` locally |
-| `OPENROUTER_SECRET_ARN` / `OPENDART_SECRET_ARN` | Set by CDK on worker Lambda only |
+| `OPENROUTER_PARAM_NAME` / `OPENDART_PARAM_NAME` | Set by CDK on worker Lambda only |
 
 ## 5. Scheduler behavior
 
